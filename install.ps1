@@ -76,9 +76,11 @@ function Install-BenchDesk {
 
     Say "Waiting for BenchDesk to start..."
     $url = "http://localhost:$Port"
+    # Check 127.0.0.1, not localhost: Windows tries IPv6 (::1) first for "localhost",
+    # and BenchDesk listens on IPv4 127.0.0.1 only, so every check would fail.
     $up = $false
     for ($i = 0; $i -lt 40; $i++) {
-        try { Invoke-WebRequest "$url/api/health" -UseBasicParsing -TimeoutSec 2 | Out-Null; $up = $true; break } catch { Start-Sleep 1 }
+        try { Invoke-WebRequest "http://127.0.0.1:$Port/api/health" -UseBasicParsing -TimeoutSec 2 | Out-Null; $up = $true; break } catch { Start-Sleep 1 }
     }
     if (-not $up) { Warn "BenchDesk is taking long to start. See 'docker logs $Name'." }
     Say "BenchDesk is running at $url"
