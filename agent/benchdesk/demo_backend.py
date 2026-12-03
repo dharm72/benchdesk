@@ -113,7 +113,7 @@ class DemoBackend:
                                                     "maintenance_mode": False, "mute_emails": False,
                                                     "allow_tests": False, "scheduler": True})
         for key, on, off in [("developer_mode", "developer_mode 1", "developer_mode 0"),
-                             ("server_script_enabled", "server_script_enabled true", "server_script_enabled false"),
+                             ("server_script_enabled", "server_script_enabled 1", "server_script_enabled 0"),
                              ("maintenance_mode", "maintenance-mode on", "maintenance-mode off"),
                              ("mute_emails", "mute_emails 1", "mute_emails 0"),
                              ("allow_tests", "allow_tests 1", "allow_tests 0"),

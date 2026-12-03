@@ -451,7 +451,7 @@ def test_site_settings_read_and_toggle(env):
                                                    "maintenance_mode"}
     r = client.post("/api/benches/st/sites/st.localhost/settings", json={"key": "server_script_enabled", "value": True})
     assert r.status_code == 200
-    assert "set-config -p server_script_enabled true" in backend.outputs[-2]
+    assert "set-config -p server_script_enabled 1" in backend.outputs[-2]
     client.post("/api/benches/st/sites/st.localhost/settings", json={"key": "maintenance_mode", "value": True})
     assert "set-maintenance-mode on" in backend.outputs[-2]
     client.post("/api/benches/st/sites/st.localhost/settings", json={"key": "scheduler", "value": False})
@@ -911,3 +911,22 @@ def test_demo_backend_loads_and_answers():
     assert d.ping()["ok"] and d.system_info()["ok"]
     code, out = d.exec_output("benchdesk-x", "cd /workspace/frappe-bench\nsite_state a.localhost")
     assert out.startswith("ok:")
+
+
+def test_every_set_config_value_is_readable_by_frappe():
+    """`bench set-config -p` parses the value with Python's ast.literal_eval, which
+    rejects JSON-style true/false (a real v15 run failed on exactly that)."""
+    import ast
+    import re
+    from benchdesk import backups, site_settings
+    texts = [c for v in site_settings.SETTINGS.values() for c in v["on"] + v["off"]]
+    texts += [st.script for st in backups.after_restore_steps("s.localhost", backups.RestoreOptions())]
+    texts += [st.script for st in plans.create_bench_plan(
+        {"name": "d", "frappe_version": "version-15", "web_port": 8001, "socketio_port": 9001},
+        [], [{"name": "s.localhost", "apps": []}], "pw")]
+    found = 0
+    for text in texts:
+        for value in re.findall(r"set-config -p \S+ (\S+)", text):
+            found += 1
+            ast.literal_eval(value)  # raises ValueError for `true`
+    assert found >= 8

@@ -23,8 +23,8 @@ SETTINGS: dict[str, dict] = {
     "server_script_enabled": {
         "label": "Server Scripts",
         "help": "Allow Server Scripts and System Console Python on this site.",
-        "on": ["bench --site {site} set-config -p server_script_enabled true", "bench --site {site} clear-cache"],
-        "off": ["bench --site {site} set-config -p server_script_enabled false", "bench --site {site} clear-cache"],
+        "on": ["bench --site {site} set-config -p server_script_enabled 1", "bench --site {site} clear-cache"],
+        "off": ["bench --site {site} set-config -p server_script_enabled 0", "bench --site {site} clear-cache"],
     },
     "scheduler": {
         "label": "Scheduler",
