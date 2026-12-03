@@ -1,0 +1,721 @@
+"""BenchDesk agent: HTTP + WebSocket API and the bundled web UI."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+
+import re
+import shlex
+import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import __version__, backups, catalog, plans, security, site_settings, stats, validation
+from .jobs import JobRunner
+from .store import Store
+
+
+
+# --------------------------------------------------------------------------- models
+
+class AppSpec(BaseModel):
+    name: str
+    repo: str | None = None
+    branch: str | None = None
+    private: bool = False
+    requires: list[str] = Field(default_factory=list)
+
+
+class SiteSpec(BaseModel):
+    name: str
+    apps: list[str] = Field(default_factory=list)
+    admin_password: str = "admin"
+
+
+class CreateBench(BaseModel):
+    name: str
+    frappe_version: str
+    force: bool = False  # create even when a pre-start check fails
+    apps: list[AppSpec] = Field(default_factory=list)
+    sites: list[SiteSpec] = Field(default_factory=list)
+    github_token: str | None = None
+
+
+class AddApp(BaseModel):
+    app: AppSpec
+    install_on: list[str] = Field(default_factory=list)
+    github_token: str | None = None
+
+
+class InstallApp(BaseModel):
+    app: str
+
+
+class RunCommand(BaseModel):
+    command: str
+
+
+class SetSetting(BaseModel):
+    key: str
+    value: bool
+
+
+class RepoCheck(BaseModel):
+    repo: str
+    branch: str | None = None
+    github_token: str | None = None
+
+
+class RestoreRequest(BaseModel):
+    backup_id: str
+    with_files: bool = True
+    admin_password: str | None = "admin"
+    mute_emails: bool = True
+    disable_scheduler: bool = True
+    migrate: bool = True
+    encryption_key: str | None = None
+
+
+class OpenSite(BaseModel):
+    to: str = "/app"
+
+
+class AdminPassword(BaseModel):
+    password: str = Field(min_length=4, max_length=128)
+
+
+# --------------------------------------------------------------------------- helpers
+
+def normalise_site(name: str) -> str:
+    return validation.normalise_site(name)
+
+
+def vscode_uri(bench: str) -> str:
+    payload = json.dumps({"containerName": "/" + plans.bench_container(bench)}).encode().hex()
+    return f"vscode://vscode-remote/attached-container+{payload}{plans.BENCH_DIR}"
+
+
+def create_app(store: Store | None = None, backend=None) -> FastAPI:
+    data_dir = Path(os.environ.get("BENCHDESK_DATA", "/data"))
+    store = store or Store(data_dir)
+    if backend is None and os.environ.get("BENCHDESK_DEMO"):
+        from .demo_backend import DemoBackend
+        backend = DemoBackend()
+    if backend is None:
+        from .docker_backend import DockerBackend
+        backend = DockerBackend()
+    runner = JobRunner(store, backend)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        # A rebuilt/reinstalled agent is a new container: join the benches' network
+        # right away so it can see whether their web servers are up.
+        try:
+            await asyncio.to_thread(backend.ensure_network, lambda _m: None)
+        except Exception:  # noqa: BLE001 - Docker may not be running yet
+            pass
+        runner.bind(asyncio.get_running_loop())
+        yield
+
+    app = FastAPI(title="BenchDesk", version=__version__, lifespan=lifespan)
+
+    class GuardMiddleware:
+        """Refuse requests not addressed to localhost or coming from another site
+        (see security.py). Pure ASGI so it covers WebSockets too."""
+
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] in ("http", "websocket"):
+                headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+                reason = security.check(scope.get("method", "GET"), headers.get("host"),
+                                        headers.get("origin"), websocket=scope["type"] == "websocket")
+                if reason:
+                    if scope["type"] == "websocket":
+                        await send({"type": "websocket.close", "code": 4403})
+                        return
+                    body = json.dumps({"detail": reason}).encode()
+                    await send({"type": "http.response.start", "status": 403,
+                                "headers": [(b"content-type", b"application/json")]})
+                    await send({"type": "http.response.body", "body": body})
+                    return
+            await self.inner(scope, receive, send)
+
+    app.add_middleware(GuardMiddleware)
+    app.state.store, app.state.runner, app.state.backend = store, runner, backend
+
+    def get_bench(name: str) -> dict:
+        bench = store.get_bench(name)
+        if bench is None:
+            raise HTTPException(404, f"No bench named {name}")
+        return bench
+
+    def busy(bench: str) -> bool:
+        return any(j["status"] in ("queued", "running") for j in store.list_jobs(bench, limit=20))
+
+    def public_job(job: dict) -> dict:
+        return {k: v for k, v in job.items() if k != "secrets"}
+
+    def with_live_state(b: dict) -> dict:
+        b = dict(b)
+        b["container"] = backend.container_state(plans.bench_container(b["name"]))
+        b["web_up"] = (b["container"] == "running"
+                       and backend.http_ok(plans.bench_container(b["name"]), b["web_port"]))
+        b["busy"] = busy(b["name"])
+        for s in b.get("sites", []):
+            s["url"] = plans.site_url(s["name"], b["web_port"])
+        b["vscode_uri"] = vscode_uri(b["name"])
+        b["container_name"] = plans.bench_container(b["name"])
+        return b
+
+    def used_sites(exclude_bench: str | None = None) -> dict[str, str]:
+        return {s["name"]: b["name"] for b in store.list_benches() if b["name"] != exclude_bench
+                for s in b.get("sites", [])}
+
+    def run_preflight(frappe_version: str | None) -> list[dict]:
+        version = catalog.versions().get(frappe_version) if frappe_version else None
+        try:
+            st = os.statvfs(store.data_dir)
+            free = st.f_bavail * st.f_frsize
+        except (OSError, AttributeError):
+            free = None
+        running = sum(1 for b in store.list_benches() if b.get("status") == "running")
+        info = backend.system_info() if hasattr(backend, "system_info") else {"ok": True}
+        return validation.preflight(info, free, running, version)
+
+    def check_custom_apps(apps: list[dict], token: str | None) -> None:
+        seen = set()
+        for a in apps:
+            if a["name"] in seen:
+                raise HTTPException(422, f"App {a['name']} is listed twice")
+            seen.add(a["name"])
+            if catalog.catalog_app(a["name"]) and a["repo"] == catalog.catalog_app(a["name"])["repo"]:
+                continue  # catalog branches are verified when the catalog is updated
+            res = validation.check_repo(a["repo"], a["branch"] or None, token if a["private"] else None)
+            if not res["ok"]:
+                raise HTTPException(422, f"{a['name']}: {res['message']}")
+
+    def submit(bench: str, title: str, steps, secrets=None, kind="task") -> dict:
+        return public_job(runner.submit(bench, title, steps, secrets, kind))
+
+    def submit_plan(bench: str, title: str, fn: str, args: dict, secrets=None, kind="task") -> dict:
+        steps = getattr(plans, fn)(**args)
+        return public_job(runner.submit(bench, title, steps, secrets, kind, plan={"fn": fn, "args": args}))
+
+    # ----------------------------------------------------------------- meta
+    @app.get("/api/health")
+    def health():
+        return {"agent": __version__, "docker": backend.ping()}
+
+    @app.get("/api/catalog")
+    def get_catalog():
+        return catalog.load_catalog()
+
+    # ----------------------------------------------------------------- live stats
+    stats_cache: dict = {"at": 0.0, "data": None, "info_at": 0.0, "info": {}}
+
+    @app.get("/api/stats")
+    def get_stats():
+        """Live numbers for the dashboard; cached 3 s so several open tabs don't
+        make Docker sample every container again."""
+        now = time.time()
+        if stats_cache["data"] is not None and now - stats_cache["at"] < 3:
+            return stats_cache["data"]
+        if now - stats_cache["info_at"] > 60 and hasattr(backend, "system_info"):
+            stats_cache["info"], stats_cache["info_at"] = backend.system_info(), now
+        info = stats_cache["info"]
+        benches = store.list_benches()
+        live = [b["name"] for b in benches
+                if backend.container_state(plans.bench_container(b["name"])) == "running"]
+        per: dict[str, dict] = {}
+        if live and hasattr(backend, "bench_stats"):
+            with ThreadPoolExecutor(max_workers=min(6, len(live))) as pool:
+                per = dict(zip(live, pool.map(backend.bench_stats, live)))
+        sizes = backend.volume_sizes() if hasattr(backend, "volume_sizes") else {}
+        out_benches = {}
+        for b in benches:
+            st = dict(per.get(b["name"]) or {"running": False})
+            st["disk"] = sizes.get(plans.bench_volume(b["name"]))
+            out_benches[b["name"]] = st
+        data = {
+            "docker": {"mem_total": info.get("mem_total"), "cpus": info.get("cpus")},
+            "cache_disk": sizes.get("benchdesk-cache"),
+            "process_labels": stats.process_labels(),
+            "benches": out_benches,
+            "totals": {
+                "running": sum(1 for v in out_benches.values() if v.get("running")),
+                "mem": sum(v.get("mem") or 0 for v in out_benches.values()),
+                "cpu": round(sum(v.get("cpu") or 0 for v in out_benches.values()), 1),
+                "disk": sum(v["disk"] for v in out_benches.values() if (v.get("disk") or 0) > 0),
+            },
+        }
+        stats_cache.update(at=now, data=data)
+        return data
+
+    @app.post("/api/benches/stop-all")
+    def stop_all():
+        jobs = []
+        for b in store.list_benches():
+            if b.get("status") == "running" and not busy(b["name"]):
+                jobs.append(submit(b["name"], f"Stop {b['name']}", plans.stop_plan(b)))
+        stats_cache["data"] = None
+        return {"jobs": jobs}
+
+    @app.get("/api/preflight")
+    def preflight(frappe_version: str | None = None):
+        return {"checks": run_preflight(frappe_version)}
+
+    @app.post("/api/validate/repo")
+    def validate_repo(req: RepoCheck):
+        return validation.check_repo(req.repo.strip(), (req.branch or "").strip() or None,
+                                     req.github_token or None)
+
+    @app.get("/api/validate/names")
+    def validate_names(bench: str | None = None, site: str | None = None, for_bench: str | None = None):
+        out: dict = {}
+        if bench is not None:
+            out["bench"] = validation.bench_name_problem(bench, [b["name"] for b in store.list_benches()])
+        if site is not None:
+            full = validation.normalise_site(site)
+            out["site"] = validation.site_name_problem(full, used_sites())
+            out["site_full"] = full
+        return out
+
+    # ----------------------------------------------------------------- benches
+    @app.get("/api/benches")
+    def list_benches():
+        return [with_live_state(b) for b in store.list_benches()]
+
+    @app.get("/api/benches/{name}")
+    def bench_detail(name: str):
+        return with_live_state(get_bench(name))
+
+    @app.post("/api/benches", status_code=201)
+    def create_bench(req: CreateBench):
+        problem = validation.bench_name_problem(req.name, [b["name"] for b in store.list_benches()])
+        if problem:
+            raise HTTPException(409 if "already exists" in problem else 422, problem)
+        try:
+            version = catalog.version_info(req.frappe_version)
+            apps = catalog.order_apps([catalog.resolve_app(a.model_dump(), req.frappe_version)
+                                       for a in req.apps])
+        except catalog.CatalogError as e:
+            raise HTTPException(422, str(e)) from e
+        if any(a["private"] for a in apps) and not req.github_token:
+            raise HTTPException(422, "Private apps need a GitHub token")
+
+        app_names = [a["name"] for a in apps]
+        sites = []
+        taken = used_sites()
+        for s in req.sites:
+            unknown = set(s.apps) - set(app_names)
+            if unknown:
+                raise HTTPException(422, f"Site {s.name} uses apps not on the bench: {sorted(unknown)}")
+            full = normalise_site(s.name)
+            problem = (validation.site_name_problem(full, taken)
+                       or validation.admin_password_problem(s.admin_password or "admin"))
+            if problem:
+                raise HTTPException(422, problem)
+            taken[full] = req.name  # also catches duplicates within this request
+            ordered = [a for a in app_names if a in s.apps]  # dependency order
+            sites.append({"name": full, "apps": ordered, "admin_password": s.admin_password or "admin"})
+
+        if not req.force:
+            blockers = validation.blocking(run_preflight(req.frappe_version))
+            if blockers:
+                raise HTTPException(422, " ".join(blockers))
+        check_custom_apps(apps, req.github_token)
+
+        web, sio = store.allocate_ports()
+        bench = store.save_bench({
+            "name": req.name, "frappe_version": req.frappe_version, "mariadb": version["mariadb"],
+            "web_port": web, "socketio_port": sio, "status": "creating",
+            "apps": [{k: a[k] for k in ("name", "repo", "branch", "private")} for a in apps],
+            "sites": [],
+        })
+        args = {"bench": bench, "apps": apps, "sites": sites,
+                "db_root_password": store.db_root_password(), "token": req.github_token}
+        job = submit_plan(req.name, f"Create bench {req.name}", "create_bench_plan", args,
+                          [store.db_root_password(), req.github_token], kind="create")
+        return {"bench": with_live_state(store.get_bench(req.name)), "job": job}
+
+    def guarded(name: str) -> dict:
+        bench = get_bench(name)
+        if busy(name):
+            raise HTTPException(409, "Another job is running on this bench; wait for it to finish")
+        return bench
+
+    @app.post("/api/benches/{name}/start")
+    def start(name: str):
+        bench = guarded(name)
+        return submit_plan(name, f"Start {name}", "start_plan", {"bench": bench})
+
+    @app.post("/api/benches/{name}/stop")
+    def stop(name: str):
+        bench = guarded(name)
+        return submit(name, f"Stop {name}", plans.stop_plan(bench))
+
+    @app.post("/api/benches/{name}/restart")
+    def restart(name: str):
+        bench = guarded(name)
+        return submit(name, f"Restart {name}", plans.stop_plan(bench) + plans.start_plan(bench))
+
+    @app.delete("/api/benches/{name}")
+    def delete(name: str):
+        bench = guarded(name)
+        return submit(name, f"Delete {name}", plans.delete_bench_plan(bench, store.db_root_password()),
+                      [store.db_root_password()])
+
+    @app.post("/api/benches/{name}/apps")
+    def add_app(name: str, req: AddApp):
+        bench = guarded(name)
+        try:
+            app_ = catalog.resolve_app(req.app.model_dump(), bench["frappe_version"])
+        except catalog.CatalogError as e:
+            raise HTTPException(422, str(e)) from e
+        present = {a["name"] for a in bench.get("apps", [])}
+        missing = [d for d in app_["requires"] if d not in present]
+        if missing:
+            raise HTTPException(422, f"{app_['name']} needs {missing} on the bench first")
+        if app_["private"] and not req.github_token:
+            raise HTTPException(422, "Private apps need a GitHub token")
+        if app_["name"] in {a["name"] for a in bench.get("apps", [])}:
+            raise HTTPException(409, f"{app_['name']} is already on this bench")
+        check_custom_apps([app_], req.github_token)
+        sites = {s["name"] for s in bench.get("sites", [])}
+        bad = set(req.install_on) - sites
+        if bad:
+            raise HTTPException(422, f"Unknown sites: {sorted(bad)}")
+        return submit_plan(name, f"Add app {app_['name']}", "add_app_plan",
+                           {"bench": bench, "app": app_, "install_on": req.install_on,
+                            "token": req.github_token, "db_root_password": store.db_root_password()},
+                           [req.github_token, store.db_root_password()])
+
+    @app.post("/api/benches/{name}/sites")
+    def add_site(name: str, req: SiteSpec):
+        bench = guarded(name)
+        site = normalise_site(req.name)
+        problem = (validation.site_name_problem(site, used_sites())
+                   or validation.admin_password_problem(req.admin_password or "admin"))
+        if problem:
+            raise HTTPException(409 if "already used" in problem else 422, problem)
+        bench_apps = [a["name"] for a in bench.get("apps", [])]
+        unknown = set(req.apps) - set(bench_apps)
+        if unknown:
+            raise HTTPException(422, f"Apps not on this bench: {sorted(unknown)}")
+        spec = {"name": site, "apps": [a for a in bench_apps if a in req.apps],
+                "admin_password": req.admin_password or "admin"}
+        return submit_plan(name, f"Create site {site}", "add_site_plan",
+                           {"bench": bench, "site": spec, "db_root_password": store.db_root_password()},
+                           [store.db_root_password()])
+
+    def get_site(bench: dict, site: str) -> dict:
+        for s in bench.get("sites", []):
+            if s["name"] == site:
+                return s
+        raise HTTPException(404, f"No site {site} on {bench['name']}")
+
+    @app.post("/api/benches/{name}/sites/{site}/install-app")
+    def install_app(name: str, site: str, req: InstallApp):
+        bench = guarded(name)
+        s = get_site(bench, site)
+        if req.app not in {a["name"] for a in bench.get("apps", [])}:
+            raise HTTPException(422, f"{req.app} is not on this bench; add it first")
+        if req.app in s["apps"]:
+            raise HTTPException(409, f"{req.app} is already installed on {site}")
+        return submit_plan(name, f"Install {req.app} on {site}", "install_app_plan",
+                           {"bench": bench, "site": site, "app": req.app,
+                            "db_root_password": store.db_root_password()}, [store.db_root_password()])
+
+    site_commands = {
+        "migrate": ("Migrate {site}", "bench --site {site} migrate"),
+        "backup": ("Back up {site}", "bench --site {site} backup --with-files\n"
+                                     "ls -lh sites/{site}/private/backups | tail -n 5"),
+        "clear-cache": ("Clear cache on {site}", "bench --site {site} clear-cache"),
+        "build": ("Build assets", "bench build"),
+    }
+
+    # ----------------------------------------------------------------- site settings
+    def require_running(bench: dict) -> str:
+        container = plans.bench_container(bench["name"])
+        if backend.container_state(container) != "running":
+            raise HTTPException(409, "Start the bench first")
+        return container
+
+    def read_settings(bench: dict, site: str) -> dict:
+        container = require_running(bench)
+        code, out = backend.exec_output(container, site_settings.read_script(site))
+        values = site_settings.parse_read(out) if code == 0 else None
+        if values is None:
+            raise HTTPException(500, "Could not read site settings: " + (out.strip()[-400:] or f"exit {code}"))
+        return {"settings": site_settings.describe(), "values": values}
+
+    @app.get("/api/benches/{name}/sites/{site}/settings")
+    def get_settings(name: str, site: str):
+        bench = get_bench(name)
+        get_site(bench, site)
+        return read_settings(bench, site)
+
+    @app.post("/api/benches/{name}/sites/{site}/settings")
+    def set_setting(name: str, site: str, req: SetSetting):
+        bench = guarded(name)
+        get_site(bench, site)
+        if req.key not in site_settings.SETTINGS:
+            raise HTTPException(422, f"Unknown setting {req.key}")
+        container = require_running(bench)
+        code, out = backend.exec_output(container, site_settings.set_script(site, req.key, req.value))
+        if code != 0:
+            raise HTTPException(500, out.strip()[-600:] or f"exit {code}")
+        return read_settings(bench, site)
+
+    @app.post("/api/benches/{name}/sites/{site}/open")
+    def open_site(name: str, site: str, req: OpenSite):
+        """URL that opens the site as the current browser user, or as Administrator
+        when nobody is logged in yet."""
+        bench = get_bench(name)
+        get_site(bench, site)
+        to = req.to if req.to.startswith("/") and not req.to.startswith("//") else "/app"
+        base = plans.site_url(site, bench["web_port"])
+        container = require_running(bench)
+        code, out = backend.exec_output(container, site_settings.open_site_script(site))
+        sid = site_settings.parse_sid(out) if code == 0 else None
+        url = f"{base}/{site_settings.OPEN_HELPER_PATH}#to={quote(to)}"
+        if sid:
+            url += f"&sid={quote(sid)}"
+        return {"url": url, "auto_login": bool(sid),
+                "note": None if sid else (out.strip()[-300:] or "could not create a login session")}
+
+    # ----------------------------------------------------------------- backups
+    def site_backups(bench: dict, site: str) -> list[dict]:
+        container = require_running(bench)
+        code, out = backend.exec_output(container, backups.list_script(site))
+        files = backups.parse_json_line(out) if code == 0 else None
+        if files is None:
+            raise HTTPException(500, "Could not list backups: " + (out.strip()[-300:] or f"exit {code}"))
+        return backups.group(files)
+
+    @app.get("/api/benches/{name}/sites/{site}/backups")
+    def list_backups(name: str, site: str):
+        bench = get_bench(name)
+        get_site(bench, site)
+        return {"backups": site_backups(bench, site), "dir": backups.backup_dir(site)}
+
+    @app.get("/api/benches/{name}/sites/{site}/backups/{filename}")
+    def download_backup(name: str, site: str, filename: str):
+        bench = get_bench(name)
+        get_site(bench, site)
+        if not backups.BACKUP_FILE_RE.match(filename) or ".." in filename:
+            raise HTTPException(422, "Invalid file name")
+        require_running(bench)
+        try:
+            size, gen = backend.stream_file(plans.bench_container(name),
+                                            f"{backups.backup_dir(site)}/{filename}")
+        except FileNotFoundError as e:
+            raise HTTPException(404, "Backup file not found") from e
+        return StreamingResponse(gen, media_type="application/octet-stream", headers={
+            "Content-Disposition": f'attachment; filename="{filename}"', "Content-Length": str(size)})
+
+    def restore_opts(admin_password, mute_emails, disable_scheduler, migrate, encryption_key):
+        if admin_password is not None and admin_password != "":
+            problem = validation.admin_password_problem(admin_password)
+            if problem:
+                raise HTTPException(422, problem)
+        return backups.RestoreOptions(admin_password=admin_password or None, mute_emails=mute_emails,
+                                      disable_scheduler=disable_scheduler, migrate=migrate,
+                                      encryption_key=(encryption_key or "").strip() or None)
+
+    @app.post("/api/benches/{name}/sites/{site}/restore")
+    def restore_backup(name: str, site: str, req: RestoreRequest):
+        bench = guarded(name)
+        get_site(bench, site)
+        match = next((b for b in site_backups(bench, site) if b["id"] == req.backup_id), None)
+        if match is None:
+            raise HTTPException(404, "Backup not found")
+        opts = restore_opts(req.admin_password, req.mute_emails, req.disable_scheduler, req.migrate,
+                            req.encryption_key)
+        pw = store.db_root_password()
+        return submit(name, f"Restore {site} from {req.backup_id[:15]}",
+                      backups.restore_existing_plan(bench, site, match, pw, opts, req.with_files),
+                      [pw, opts.encryption_key, opts.admin_password if opts.admin_password != "admin" else None])
+
+    @app.post("/api/benches/{name}/restore-upload")
+    def restore_upload(
+        name: str,
+        site: str = Form(...),
+        new_site: bool = Form(False),
+        database: UploadFile = File(...),
+        public_files: UploadFile | None = File(None),
+        private_files: UploadFile | None = File(None),
+        admin_password: str = Form("admin"),
+        mute_emails: bool = Form(True),
+        disable_scheduler: bool = Form(True),
+        migrate: bool = Form(True),
+        encryption_key: str = Form(""),
+    ):
+        """Upload a backup (e.g. downloaded from Frappe Cloud) and restore it into a new
+        or existing site of this bench."""
+        import tarfile
+        import uuid as _uuid
+
+        bench = guarded(name)
+        target = normalise_site(site)
+        if new_site:
+            problem = validation.site_name_problem(target, used_sites())
+            if problem:
+                raise HTTPException(422, problem)
+        else:
+            get_site(bench, target)
+        if not (database.filename or "").endswith((".sql.gz", ".sql")):
+            raise HTTPException(422, "The database file must be a .sql.gz (or .sql) backup")
+        for f, label in ((public_files, "Public files"), (private_files, "Private files")):
+            if f is not None and f.filename and not f.filename.endswith((".tar", ".tgz", ".tar.gz")):
+                raise HTTPException(422, f"{label} must be a .tar or .tgz backup")
+        opts = restore_opts(admin_password, mute_emails, disable_scheduler, migrate, encryption_key)
+        require_running(bench)
+
+        upload_id = _uuid.uuid4().hex[:12]
+        updir = store.data_dir / "uploads"
+        updir.mkdir(exist_ok=True)
+        tar_path = updir / f"{upload_id}.tar"
+        names: dict[str, str] = {}
+        try:
+            with tarfile.open(tar_path, "w") as tf:
+                for key, up, default in (("database", database, "database.sql.gz"),
+                                         ("public", public_files, "files.tar"),
+                                         ("private", private_files, "private-files.tar")):
+                    if up is None or not up.filename:
+                        continue
+                    fname = re.sub(r"[^\w.-]", "_", up.filename.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]) or default
+                    if key == "database" and not fname.endswith((".sql.gz", ".sql")):
+                        fname = default
+                    up.file.seek(0, 2)
+                    info = tarfile.TarInfo(fname)
+                    info.size, info.mode, info.uid, info.gid = up.file.tell(), 0o644, 1000, 1000
+                    info.uname = info.gname = "frappe"
+                    info.mtime = int(time.time())
+                    up.file.seek(0)
+                    tf.addfile(info, up.file)
+                    names[key] = fname
+        except Exception:
+            tar_path.unlink(missing_ok=True)
+            raise
+        pw = store.db_root_password()
+        title = f"Restore {'new site ' if new_site else ''}{target} from upload"
+        return submit(name, title,
+                      backups.restore_upload_plan(bench, target, new_site, upload_id, names, pw, opts),
+                      [pw, opts.encryption_key, opts.admin_password if opts.admin_password != "admin" else None])
+
+    @app.post("/api/benches/{name}/sites/{site}/admin-password")
+    def admin_password(name: str, site: str, req: AdminPassword):
+        bench = guarded(name)
+        get_site(bench, site)
+        container = require_running(bench)
+        code, out = backend.exec_output(container, site_settings.admin_password_script(site, req.password))
+        if code != 0:
+            raise HTTPException(500, out.replace(req.password, "******").strip()[-600:] or f"exit {code}")
+        return {"ok": True}
+
+    @app.post("/api/benches/{name}/sites/{site}/{op}")
+    def site_op(name: str, site: str, op: str):
+        if op not in site_commands:
+            raise HTTPException(404, f"Unknown operation {op}")
+        bench = guarded(name)
+        get_site(bench, site)
+        title, cmd = site_commands[op]
+        q = shlex.quote(site)
+        return submit(name, title.format(site=site), plans.site_command_plan(bench, title.format(site=site),
+                                                                            cmd.format(site=q)))
+
+    @app.post("/api/benches/{name}/command")
+    def run_command(name: str, req: RunCommand):
+        bench = guarded(name)
+        cmd = req.command.strip()
+        if not cmd.startswith("bench "):
+            raise HTTPException(422, "Only bench commands can be run here (start with 'bench ')")
+        if "\n" in cmd:
+            raise HTTPException(422, "One command at a time")
+        return submit(name, cmd, plans.site_command_plan(bench, cmd, cmd))
+
+    @app.get("/api/benches/{name}/logs")
+    def bench_logs(name: str, lines: int = 300):
+        get_bench(name)
+        lines = max(10, min(lines, 2000))
+        code, out = backend.exec_output(plans.bench_container(name),
+                                        f"tail -n {lines} {plans.START_LOG} 2>/dev/null || true")
+        return {"lines": out.splitlines() if code == 0 else []}
+
+    # ----------------------------------------------------------------- jobs
+    @app.get("/api/jobs")
+    def list_jobs(bench: str | None = None, limit: int = 30):
+        return [public_job(j) for j in store.list_jobs(bench, limit=min(limit, 200))]
+
+    @app.get("/api/jobs/{job_id}")
+    def job_detail(job_id: str):
+        job = store.get_job(job_id)
+        if job is None:
+            raise HTTPException(404, "No such job")
+        return public_job(job)
+
+    @app.post("/api/jobs/{job_id}/retry")
+    def retry(job_id: str):
+        try:
+            return public_job(runner.retry(job_id))
+        except KeyError as e:
+            raise HTTPException(404, "No such job") from e
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel(job_id: str):
+        try:
+            return public_job(runner.cancel(job_id))
+        except KeyError as e:
+            raise HTTPException(404, "No such job") from e
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+
+    @app.websocket("/api/jobs/{job_id}/stream")
+    async def stream(ws: WebSocket, job_id: str):
+        await ws.accept()
+        job = store.get_job(job_id)
+        if job is None:
+            await ws.close(code=4404)
+            return
+        q = runner.subscribe(job_id)
+        try:
+            await ws.send_json({"type": "job", "job": public_job(store.get_job(job_id))})
+            await ws.send_json({"type": "backlog", "lines": runner.read_log(job_id)})
+            while True:
+                event = await q.get()
+                await ws.send_json(event)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            runner.unsubscribe(job_id, q)
+
+    # ----------------------------------------------------------------- UI
+    ui_dir = Path(os.environ.get("BENCHDESK_UI", Path(__file__).resolve().parents[2] / "ui" / "dist"))
+    if ui_dir.is_dir():
+        app.mount("/", StaticFiles(directory=ui_dir, html=True), name="ui")
+
+    return app
+
+
+def run() -> None:
+    import uvicorn
+
+    uvicorn.run(create_app(), host="0.0.0.0", port=int(os.environ.get("BENCHDESK_PORT", "8800")))
+
+
+if __name__ == "__main__":
+    run()

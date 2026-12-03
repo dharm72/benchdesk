@@ -1,0 +1,94 @@
+{
+  "versions": {
+    "version-15": {
+      "label": "Frappe v15",
+      "python": "3.11",
+      "node": "20",
+      "mariadb": "10.6",
+      "default": false
+    },
+    "version-16": {
+      "label": "Frappe v16",
+      "python": "3.14",
+      "node": "24",
+      "mariadb": "11.8",
+      "default": true
+    }
+  },
+  "apps": [
+    {
+      "name": "erpnext",
+      "title": "ERPNext",
+      "description": "Accounting, stock, manufacturing, selling and buying.",
+      "repo": "https://github.com/frappe/erpnext",
+      "branches": {"version-15": "version-15", "version-16": "version-16"},
+      "requires": []
+    },
+    {
+      "name": "hrms",
+      "title": "Frappe HR",
+      "description": "HR and payroll.",
+      "repo": "https://github.com/frappe/hrms",
+      "branches": {"version-15": "version-15", "version-16": "version-16"},
+      "requires": ["erpnext"]
+    },
+    {
+      "name": "india_compliance",
+      "title": "India Compliance",
+      "description": "GST, e-Invoice, e-Waybill and TDS for Indian businesses.",
+      "repo": "https://github.com/resilient-tech/india-compliance",
+      "branches": {"version-15": "version-15", "version-16": "version-16"},
+      "requires": ["erpnext"]
+    },
+    {
+      "name": "payments",
+      "title": "Payments",
+      "description": "Payment gateway integrations (Razorpay, Stripe, PayPal...).",
+      "repo": "https://github.com/frappe/payments",
+      "branches": {"version-15": "version-15", "version-16": "version-16"},
+      "requires": []
+    },
+    {
+      "name": "crm",
+      "title": "Frappe CRM",
+      "description": "Modern CRM for leads and deals.",
+      "repo": "https://github.com/frappe/crm",
+      "branches": {"version-15": "version-15", "version-16": "version-16"},
+      "requires": []
+    },
+    {
+      "name": "helpdesk",
+      "title": "Helpdesk",
+      "description": "Customer support ticketing.",
+      "repo": "https://github.com/frappe/helpdesk",
+      "branches": {"version-15": "version-15", "version-16": "version-16"},
+      "requires": []
+    },
+    {
+      "name": "lms",
+      "title": "Frappe Learning",
+      "description": "Learning management system.",
+      "repo": "https://github.com/frappe/lms",
+      "branches": {"version-15": "version-15", "version-16": "version-16"},
+      "requires": []
+    },
+    {
+      "name": "builder",
+      "title": "Builder",
+      "description": "Visual website builder. Single branch, not pinned to a Frappe version.",
+      "repo": "https://github.com/frappe/builder",
+      "branches": {"version-15": "master", "version-16": "master"},
+      "requires": [],
+      "experimental": true
+    },
+    {
+      "name": "print_designer",
+      "title": "Print Designer",
+      "description": "Drag-and-drop print formats. Single branch, not pinned to a Frappe version.",
+      "repo": "https://github.com/frappe/print_designer",
+      "branches": {"version-15": "main", "version-16": "main"},
+      "requires": [],
+      "experimental": true
+    }
+  ]
+}

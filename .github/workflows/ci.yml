@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      apps:
+        description: "Catalog apps for the end-to-end bench (comma-separated, empty = frappe only)"
+        default: ""
+  schedule:
+    - cron: "17 3 * * 1" # Monday 03:17 UTC: full run with ERPNext (catches upstream breakage)
+
+jobs:
+  unit:
+    name: Unit tests + UI build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Agent tests
+        working-directory: agent
+        run: |
+          pip install -r requirements.txt pytest httpx
+          python -m pytest -q
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - name: UI type-check and build
+        working-directory: ui
+        run: |
+          npm ci || npm install
+          npm run build
+      - name: Installer syntax
+        run: bash -n install.sh
+
+  e2e:
+    name: Real bench (${{ matrix.version }}${{ matrix.apps && format(', {0}', matrix.apps) || '' }})
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [version-15, version-16]
+        apps: ["${{ github.event_name == 'schedule' && 'erpnext' || github.event.inputs.apps || '' }}"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build agent image
+        run: docker build -f docker/Dockerfile -t benchdesk:ci .
+      - name: Start agent
+        run: |
+          docker volume create benchdesk-data
+          docker run -d --name benchdesk-agent -p 127.0.0.1:8800:8800 \
+            -v /var/run/docker.sock:/var/run/docker.sock -v benchdesk-data:/data benchdesk:ci
+          for i in $(seq 1 30); do curl -fsS http://localhost:8800/api/health && break; sleep 1; done
+      - name: Create bench, check site, settings, open, stop/start, delete
+        run: python3 scripts/e2e.py --version ${{ matrix.version }} --apps "${{ matrix.apps }}"
+      - name: Diagnostics
+        if: failure()
+        run: |
+          docker ps -a
+          echo "---- agent"; docker logs --tail 200 benchdesk-agent
+          for j in $(curl -s http://localhost:8800/api/jobs | python3 -c "import sys,json;[print(j['id']) for j in json.load(sys.stdin)]"); do
+            echo "---- job $j"; docker exec benchdesk-agent tail -n 150 /data/logs/$j.log || true
+          done

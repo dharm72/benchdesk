@@ -1,0 +1,204 @@
+# BenchDesk
+
+**Frappe & ERPNext benches on your laptop, without the terminal.**
+
+Run one command. Then, in your browser, pick a Frappe version, tick the apps you need, name your
+sites and click **Create**. BenchDesk sets up the right Python, Node, MariaDB, Redis and bench for
+you, and gives you a dashboard with live stats, logs, settings switches, backups and restore.
+
+Works on **Windows, macOS and Linux**. The only thing you install is Docker.
+
+![Dashboard](docs/screenshots/dashboard.png)
+
+## Install
+
+1. Install **Docker Desktop** (Windows/macOS) or **Docker Engine** (Linux) and start it.
+   Give it **6 GB of memory or more** if you'll use ERPNext.
+2. Run the installer:
+
+   **Windows** (PowerShell):
+
+   ```powershell
+   irm https://raw.githubusercontent.com/dharm72/benchdesk/main/install.ps1 | iex
+   ```
+
+   **macOS / Linux**:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/dharm72/benchdesk/main/install.sh | bash
+   ```
+
+3. Your browser opens **<http://localhost:8800>**. Click **+ New bench**.
+
+The first bench takes 15–25 minutes (it downloads Docker images, Python, Node and the apps).
+Later benches reuse those downloads.
+
+## Using it
+
+| | |
+|---|---|
+| **Create a bench** | Version (v15 / v16) → apps (ERPNext, HRMS, India Compliance, CRM, Helpdesk, LMS… or any Git repo, private too) → sites → Create. Every step can be cancelled and retried. |
+| **Open a site** | **Open site** logs you in as Administrator if nobody is logged in yet (password `admin`). Sites live at `http://<name>.localhost:<port>`. |
+| **Code** | **Open in VS Code** (needs the *Dev Containers* extension) attaches to the bench at `/workspace/frappe-bench`. Shell: `docker exec -it benchdesk-<bench> bash`. |
+| **Switches** | Per site: developer mode, server scripts, scheduler, maintenance mode, mute emails, allow tests, admin password. |
+| **Backups** | Back up, download, restore — or upload a production backup into a new site; it's made safe for development (emails muted, scheduler off). |
+| **Logs** | Per process (web, worker, socketio, scheduler, watch), search, errors highlighted, download. |
+
+<p>
+  <img src="docs/screenshots/new-bench.png" width="49%" alt="New bench wizard">
+  <img src="docs/screenshots/bench.png" width="49%" alt="Bench overview">
+</p>
+
+## Update, stop, uninstall
+
+* **Update:** run the install command again. Your benches and sites are kept.
+* **Stop BenchDesk:** `docker stop benchdesk-agent` (benches keep running until you stop them in
+  the UI or quit Docker).
+* **Uninstall:** delete your benches in the UI first, then
+  `docker rm -f benchdesk-agent` and `docker volume rm benchdesk-data benchdesk-cache`.
+  MariaDB containers are `benchdesk-mariadb-10-6` / `benchdesk-mariadb-11-8` with their
+  `-data` volumes.
+
+## Troubleshooting
+
+* **"Docker isn't reachable"** — start Docker Desktop and wait for *Engine running*.
+* **A step failed** — open the job log; the red box shows the real error line. Fix the cause
+  (internet, memory, a wrong branch) and press **Retry**: it continues from that step.
+* **Low memory / slow** — stop benches you aren't using (**Stop all** on the dashboard), or raise
+  Docker's memory. On Windows: `%UserProfile%\.wslconfig` → `[wsl2]` `memory=6GB`, then `wsl --shutdown`.
+* **Port 8800 is taken** — set `BENCHDESK_PORT=8900` before running the installer.
+
+## How it works
+
+```
+ Browser ──► BenchDesk agent (FastAPI + React UI, port 8800, container)
+                │  talks to Docker through /var/run/docker.sock
+                ▼
+   benchdesk-net (Docker network)
+     ├── benchdesk-mariadb-10-6   shared by all v15 benches
+     ├── benchdesk-mariadb-11-8   shared by all v16 benches
+     ├── benchdesk-<bench>        frappe/bench image, code in volume benchdesk-<bench>-data
+     └── benchdesk-<bench>-redis  one Redis per bench (no queue/cache collisions)
+```
+
+* **Toolchain per bench.** uv installs Python 3.11 (v15) or 3.14 (v16), nvm installs Node 20 or 24,
+  and the bench CLI goes in with `uv tool`. All of it lives inside the bench volume, so it
+  survives container re-creation and never touches your machine.
+* **Jobs, not scripts.** Every action is a list of steps. Each step is written so it is safe to run
+  twice, so when something fails (a pip timeout, a yarn error) **Retry** continues from the failed
+  step instead of starting over.
+* **Sites on `*.localhost`.** Browsers resolve `anything.localhost` to your machine, so
+  `http://gepl.localhost:8001` works with no hosts-file edits. Each bench gets its own web and
+  socketio ports (8001/9001, 8002/9002, ...). If a port is taken on your computer, the next free
+  one is used automatically.
+* **App catalog** (`agent/benchdesk/catalog.json`) maps every app to the branch that matches the
+  Frappe version and knows dependencies (hrms and india_compliance need erpnext). Your own apps
+  can be added from any Git URL, including private GitHub repos with a token (the token is
+  hidden in logs and removed from the git remote after cloning).
+* **Login** for new sites: `Administrator` / `admin`.
+
+## Dashboard
+
+* **Live per bench:** CPU, memory (bench + its Redis) against what Docker has, disk used by the
+  bench volume, uptime, and which Frappe processes are up (web, socket.io, worker, scheduler, watcher).
+  A process that died is flagged with a hint to restart.
+* **Stop all** frees memory in one click.
+* **Logs:** a tab per process, search, errors-only filter, red highlighting for tracebacks, pause,
+  and download.
+* **Notifications** when a long job finishes (in the page, and as a desktop notification if the tab
+  is in the background).
+* Deleting a bench lists exactly what will be removed and asks you to type its name.
+
+## Backups and copies of production
+
+* Each site lists its backups: download the database, public files, private files or config,
+  **Restore** one, or **Back up now**.
+* **Restore from a backup file** uploads a backup from Frappe Cloud, a server or another
+  BenchDesk into a **new site** or over an existing one.
+* A restored copy is made safe for development by default: emails muted, scheduler off,
+  Administrator password set to `admin`, migrated to this bench's app versions, developer mode on.
+  Apps in the backup that this bench doesn't have are removed from the copy so it still loads.
+* Encrypted backups: give the source site's encryption key.
+
+## Faster setup
+
+New benches share one Docker volume, `benchdesk-cache`, for pip / uv / yarn / npm downloads and
+the installed Python and Node versions. The first bench of a version downloads them; the next ones
+reuse them. Its size shows on the dashboard as "Shared cache". (Benches created before this
+version keep their own copies.)
+
+## Safety
+
+* The agent controls Docker, so it only listens on `127.0.0.1:8800` and refuses requests
+  addressed to any other host name (DNS rebinding) or sent from another website (CSRF).
+* Bench web/socketio ports are published on `127.0.0.1` only. To share sites on your LAN,
+  run the agent with `-e BENCHDESK_BIND=0.0.0.0`.
+* GitHub tokens are used only to clone, hidden in logs, and removed from saved jobs once they finish.
+
+## Checks before creating
+
+The wizard checks Docker, memory (6 GB+ recommended), free disk (about 8 GB per bench), bench and
+site names (site names are unique across benches because browsers keep logins per host name),
+and that your own app repos and branches exist. Long steps can be **cancelled** and **retried**;
+a step that prints nothing for 10 minutes shows a warning.
+
+## Develop
+
+```bash
+# agent (fake Docker, no containers needed)
+cd agent
+pip install -r requirements.txt pytest httpx
+BENCHDESK_DEMO=1 BENCHDESK_DATA=./demo-data python -m benchdesk.main     # http://localhost:8800
+
+# UI with hot reload (proxies /api to :8800)
+cd ui && npm install && npm run dev                                       # http://localhost:5173
+
+# build and run your own image from a clone
+./install.sh --build          # macOS / Linux
+.\install.ps1 -Build          # Windows
+
+# tests
+cd agent && python -m pytest -q
+
+# end-to-end against a running agent (real Docker; CI runs this for v15 and v16)
+python scripts/e2e.py --version version-15 --apps erpnext
+```
+
+Against real Docker, drop `BENCHDESK_DEMO=1` (the agent then needs access to the Docker socket).
+
+| Path | What |
+|---|---|
+| `agent/benchdesk/main.py` | HTTP + WebSocket API, serves the UI |
+| `agent/benchdesk/plans.py` | What each action does, as ordered steps (bash run in the bench container) |
+| `agent/benchdesk/jobs.py` | Runs steps, streams logs, masks secrets, Retry, port-clash handling |
+| `agent/benchdesk/docker_backend.py` | Everything that talks to Docker |
+| `agent/benchdesk/catalog.json` | Frappe versions and known apps |
+| `ui/src` | React UI (dashboard, create wizard, bench page, job log) |
+| `install.sh`, `install.ps1` | One-command installers |
+
+## Tips
+
+* **Windows:** give WSL 2 at least 6 GB of memory for ERPNext (`%UserProfile%\.wslconfig`,
+  `[wsl2]` then `memory=6GB`). Code lives in Docker volumes, not on `C:\`, so file access stays fast.
+* **VS Code:** install the *Dev Containers* extension; "Open in VS Code" attaches to the bench
+  container at `/workspace/frappe-bench`.
+* **Shell:** `docker exec -it benchdesk-<bench> bash`, then `source /workspace/.benchdesk-env`.
+
+## Roadmap
+
+1. Ready-made bench images for common stacks (bench in ~2 minutes instead of 15–25)
+2. Masking of customer data when restoring production backups
+3. Site snapshots with one-click rollback; v15 → v16 upgrade rehearsal
+4. `bench.lock` team templates; a preview site per Git branch
+5. Interactive terminal in the browser; a `benchdesk` command-line tool
+6. Remote mode: the same UI managing benches on a server
+
+## Contributing
+
+Issues and pull requests are welcome. Every pull request runs the unit tests and creates real
+v15 and v16 benches in GitHub Actions (`.github/workflows/ci.yml`); every push to `main`
+publishes the image (`.github/workflows/release.yml`).
+
+## License
+
+[MIT](LICENSE) © 2026 Dharm Vaghasiya
