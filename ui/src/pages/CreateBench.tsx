@@ -201,7 +201,7 @@ export default function CreateBench() {
 
   return (
     <div className="wizard">
-      <h2>New bench</h2>
+      <h1>New bench</h1>
       <ol className="wizard-steps">
         {STEPS.map((s, i) => (
           <li key={s} className={i === step ? "active" : i < step ? "done" : ""}>
@@ -217,7 +217,7 @@ export default function CreateBench() {
             <input
               autoFocus
               value={name}
-              placeholder="gepl-dev"
+              placeholder="my-bench"
               className={nameError ? "invalid" : nameOk ? "valid" : ""}
               onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
             />

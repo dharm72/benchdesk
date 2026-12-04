@@ -13,6 +13,50 @@ export function Meter({ value, max, label }: { value: number; max: number | null
 }
 
 const ORDER = ["web", "socketio", "worker", "schedule", "watch"];
+const SHORT: Record<string, string> = {
+  web: "Web",
+  socketio: "Realtime",
+  worker: "Worker",
+  schedule: "Scheduler",
+  watch: "Watcher",
+};
+
+/** The five `bench start` processes as one strip: the bench's pulse at a glance. */
+export function ProcessRail({
+  st,
+  labels,
+  stopped,
+  big,
+}: {
+  st?: BenchStats;
+  labels: Record<string, string>;
+  stopped?: boolean;
+  big?: boolean;
+}) {
+  const known = !!st?.running && !!st.processes;
+  const state = (k: string) => (stopped ? "idle" : !known ? "wait" : st!.processes![k] ? "up" : "down");
+  const down = known ? ORDER.filter((k) => !st!.processes![k]) : [];
+  const summary = stopped
+    ? "Stopped"
+    : !known
+      ? "Checking processes"
+      : down.length
+        ? `Not running: ${down.map((k) => labels[k] ?? k).join(", ")}`
+        : "All processes running";
+  return (
+    <div className={`rail ${big ? "big" : ""}`} role="img" aria-label={summary} title={big ? undefined : summary}>
+      {ORDER.map((k) => (
+        <span
+          key={k}
+          className={`seg ${state(k)}`}
+          title={`${labels[k] ?? k}: ${{ up: "running", down: "not running", idle: "stopped", wait: "checking" }[state(k)]}`}
+        >
+          {big && <span className="seg-label">{SHORT[k]}</span>}
+        </span>
+      ))}
+    </div>
+  );
+}
 
 /** One dot per Frappe process from `bench start`: green up, red down. */
 export function ProcessDots({ st, labels }: { st?: BenchStats; labels: Record<string, string> }) {
@@ -20,7 +64,11 @@ export function ProcessDots({ st, labels }: { st?: BenchStats; labels: Record<st
   return (
     <div className="procs">
       {ORDER.map((k) => (
-        <span key={k} className={`proc ${st.processes![k] ? "up" : "down"}`} title={`${labels[k] ?? k}: ${st.processes![k] ? "running" : "not running"}`}>
+        <span
+          key={k}
+          className={`proc ${st.processes![k] ? "up" : "down"}`}
+          title={`${labels[k] ?? k}: ${st.processes![k] ? "running" : "not running"}`}
+        >
           <span className="pdot" />
           {k}
         </span>
@@ -38,7 +86,7 @@ export function downProcesses(st?: BenchStats): string[] {
 export function MetricTiles({ st, memTotal }: { st?: BenchStats; memTotal: number | null }) {
   const running = !!st?.running;
   return (
-    <div className="tiles">
+    <div className="figures">
       <div className="tile">
         <span className="tile-label">CPU</span>
         <span className="tile-value">{running ? `${st!.cpu ?? 0}%` : "—"}</span>

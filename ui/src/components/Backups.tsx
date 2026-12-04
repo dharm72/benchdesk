@@ -70,7 +70,7 @@ function SlimFields({ opts, setOpts, disabledReason }: { opts: RestoreOptions; s
       {on && (
         <>
           <button type="button" className="linkish small" onClick={() => setOpen(!open)}>
-            {open ? "▾" : "▸"} {chosen.length} tables left empty — choose
+            {open ? "▾" : "▸"} {chosen.length} tables left empty. Choose
           </button>
           {open && (
             <>
@@ -185,8 +185,8 @@ export function BackupsPanel({ bench, site, running, act }: { bench: Bench; site
 
   return (
     <div className="settings">
-      <button className="linkish small" onClick={() => setOpen(!open)}>
-        {open ? "▾" : "▸"} Backups — download or restore
+      <button className="linkish disclosure" onClick={() => setOpen(!open)}>
+        <span className="disc">{open ? "▾" : "▸"}</span> Backups <span className="muted small">download or restore</span>
       </button>
       {open && !running && <div className="muted small">Start the bench to see its backups.</div>}
       {open && running && (
@@ -354,9 +354,9 @@ export function RestoreUpload({ bench, running, onStarted }: { bench: Bench; run
   };
 
   return (
-    <div className="card">
-      <h4>Restore from a backup file</h4>
-      <p className="muted small" style={{ marginTop: -6 }}>
+    <div className="panel sunken">
+      <h3>Restore a backup file</h3>
+      <p className="muted small">
         Use backups downloaded from Frappe Cloud, a server (<code>bench --site … backup --with-files</code>) or another
         BenchDesk. Apps the bench doesn't have are removed from the copy.
       </p>

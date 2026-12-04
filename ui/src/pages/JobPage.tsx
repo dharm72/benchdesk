@@ -16,7 +16,7 @@ export default function JobPage({ id }: { id: string }) {
   return (
     <>
       <div className="row crumbs small">
-        <a href="#/">Dashboard</a>
+        <a href="#/">Benches</a>
         {!deleted && (
           <>
             <span className="muted">/</span>

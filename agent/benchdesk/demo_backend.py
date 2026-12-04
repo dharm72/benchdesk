@@ -54,6 +54,7 @@ class DemoBackend:
     def ensure_bench_containers(self, bench, log):
         log(f"Bench container on :{bench['web_port']} ready")
         self.state[plans.bench_container(bench["name"])] = "running"
+        self.state["_version:" + plans.bench_container(bench["name"])] = bench.get("frappe_version", "version-15")
         self._sleep(0.5)
 
     def start_existing_containers(self, bench, log):
@@ -110,12 +111,13 @@ class DemoBackend:
         if "APPS_JSON" in script:
             import time as _t
             names = ["frappe", "erpnext", "hrms", "my_custom_app"]
+            ver = self.state.get("_version:" + container, "version-15")
             apps = []
             for i, n in enumerate(names):
-                apps.append({"name": n, "git": True, "branch": "develop" if n == "my_custom_app" else "version-15",
+                apps.append({"name": n, "git": True, "branch": "develop" if n == "my_custom_app" else ver,
                              "detached": False, "commit": f"a1b2c3{i}", "subject": "fix: something useful",
                              "date": "2026-12-01T10:00:00+05:30", "author": "Demo Dev",
-                             "upstream": f"upstream/{'develop' if n == 'my_custom_app' else 'version-15'}",
+                             "upstream": f"upstream/{'develop' if n == 'my_custom_app' else ver}",
                              "remote": "upstream", "url": f"https://github.com/example/{n}",
                              "ahead": 2 if n == "my_custom_app" else 0, "behind": [12, 3, 0, 1][i],
                              "changed": 3 if n == "my_custom_app" else 0,

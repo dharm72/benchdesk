@@ -70,13 +70,19 @@ export default function App() {
   return (
     <div className="shell">
       <header className="topbar">
-        <a href="#/" className="brand">
-          <span className="logo">▤</span> BenchDesk
+        <a href="#/" className="brand" aria-label="BenchDesk home">
+          <span className="logo" aria-hidden>
+            <i />
+            <i />
+            <i />
+            <i />
+            <i />
+          </span>
+          BenchDesk
         </a>
-        <span className="muted small">Frappe benches on your laptop</span>
         <div className="spacer" />
         <a className="btn primary" href="#/new">
-          + New bench
+          New bench
         </a>
       </header>
       <HealthBanner />

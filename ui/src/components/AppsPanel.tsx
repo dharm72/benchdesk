@@ -50,9 +50,9 @@ export default function AppsPanel({ bench, act }: { bench: Bench; act: Act }) {
   const withChanges = (apps ?? []).filter((a) => a.changed > 0).length;
 
   return (
-    <div className="card">
+    <section className="stack">
       <div className="row">
-        <h4 style={{ margin: 0 }}>Apps</h4>
+        <h2>Apps</h2>
         <span className="muted small">Updates are fast-forward only: your commits are never merged or rebased.</span>
         <div className="spacer" />
         <button className="btn ghost" onClick={load} title="Read git state again">
@@ -71,7 +71,11 @@ export default function AppsPanel({ bench, act }: { bench: Bench; act: Act }) {
         <label>
           <input type="radio" checked={mode === "stash"} onChange={() => setMode("stash")} /> stash my changes, update, put them back
         </label>
-        {withChanges > 0 && <span className="pill amber">{withChanges} app{withChanges > 1 ? "s have" : " has"} changes</span>}
+        {withChanges > 0 && (
+          <span className="pill amber">
+            {withChanges} app{withChanges > 1 ? "s have" : " has"} changes
+          </span>
+        )}
         {hasPrivate && (
           <input
             type="password"
@@ -142,7 +146,7 @@ export default function AppsPanel({ bench, act }: { bench: Bench; act: Act }) {
           }}
         />
       )}
-    </div>
+    </section>
   );
 }
 
@@ -178,9 +182,7 @@ function AppRow({
           {a.git ? (
             <>
               <code>{a.detached ? `detached @ ${a.commit}` : a.branch}</code>
-              {a.upstream && a.upstream.split("/").slice(1).join("/") !== a.branch && (
-                <div className="muted tiny">tracks {a.upstream}</div>
-              )}
+              {a.upstream && a.upstream.split("/").slice(1).join("/") !== a.branch && <div className="muted tiny">tracks {a.upstream}</div>}
             </>
           ) : (
             <span className="muted small">not a git folder</span>
@@ -202,12 +204,21 @@ function AppRow({
               {a.changed} changed file{a.changed > 1 ? "s" : ""}
             </span>
           )}
-          {!!a.ahead && <span className="pill blue">{a.ahead} local commit{a.ahead > 1 ? "s" : ""}</span>}
+          {!!a.ahead && (
+            <span className="pill blue">
+              {a.ahead} local commit{a.ahead > 1 ? "s" : ""}
+            </span>
+          )}
           {!!a.behind && <span className="pill green">{a.behind} to pull</span>}
-          {a.stashes > 0 && <span className="pill grey" title="git stash list">{a.stashes} stashed</span>}
+          {a.stashes > 0 && (
+            <span className="pill grey" title="git stash list">
+              {a.stashes} stashed
+            </span>
+          )}
           {a.git && !a.changed && !a.ahead && !a.behind && <span className="muted">clean</span>}
           <div className="muted tiny">
-            {a.fetched ? `checked ${ago(a.fetched)}` : "not checked yet"} · {a.sites.length ? `on ${a.sites.join(", ")}` : "not installed on a site"}
+            {a.fetched ? `checked ${ago(a.fetched)}` : "not checked yet"} ·{" "}
+            {a.sites.length ? `on ${a.sites.join(", ")}` : "not installed on a site"}
           </div>
         </td>
         <td className="app-actions">
@@ -219,7 +230,12 @@ function AppRow({
           </button>
           {!core && (
             <>
-              <button className="btn" disabled={busy || !siteApps} onClick={onUninstall} title={siteApps ? "" : "Not installed on any site"}>
+              <button
+                className="btn"
+                disabled={busy || !siteApps}
+                onClick={onUninstall}
+                title={siteApps ? "" : "Not installed on any site"}
+              >
                 Uninstall…
               </button>
               <button
@@ -293,7 +309,15 @@ function BranchSwitcher({
   );
 }
 
-function UninstallDialog({ app, onCancel, onConfirm }: { app: AppStatus; onCancel: () => void; onConfirm: (site: string, backup: boolean) => void }) {
+function UninstallDialog({
+  app,
+  onCancel,
+  onConfirm,
+}: {
+  app: AppStatus;
+  onCancel: () => void;
+  onConfirm: (site: string, backup: boolean) => void;
+}) {
   const [site, setSite] = useState(app.sites[0] ?? "");
   const [backup, setBackup] = useState(true);
   return (
@@ -335,8 +359,7 @@ function RemoveDialog({ app, onCancel, onConfirm }: { app: AppStatus; onCancel: 
       <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <h3>Remove {app.name} from the bench?</h3>
         <p className="muted small">
-          The app folder is moved to <code>archived/apps/</code> in the bench, so your code (including uncommitted changes) is kept
-          there.
+          The app folder is moved to <code>archived/apps/</code> in the bench, so your code (including uncommitted changes) is kept there.
         </p>
         {(app.changed > 0 || !!app.ahead) && (
           <p className="small warn-text">

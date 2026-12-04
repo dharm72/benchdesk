@@ -6,7 +6,7 @@ import DeleteDialog from "../components/DeleteDialog";
 import { BackupsPanel, RestoreUpload } from "../components/Backups";
 import LogViewer from "../components/LogViewer";
 import AppsPanel from "../components/AppsPanel";
-import { MetricTiles, downProcesses } from "../components/Metrics";
+import { MetricTiles, ProcessRail, downProcesses } from "../components/Metrics";
 import { useStats } from "../lib";
 
 type Tab = "overview" | "sites" | "apps" | "logs" | "terminal" | "jobs";
@@ -52,46 +52,55 @@ export default function BenchDetail({ name }: { name: string }) {
 
   return (
     <>
-      <div className="row head">
+      <div className="page-head">
         <div>
-          <h2>
+          <a className="crumb small" href="#/">
+            Benches
+          </a>
+          <h1>
             {bench.name} <BenchStatus bench={bench} />
-          </h2>
-          <div className="muted small">
-            {bench.frappe_version} · MariaDB {bench.mariadb} · web :{bench.web_port} · socketio :{bench.socketio_port} ·
-            container <code>{bench.container_name}</code>
-          </div>
+          </h1>
+          <p className="muted lede">
+            Frappe {bench.frappe_version.replace("version-", "")}, MariaDB {bench.mariadb}, web on port {bench.web_port}
+          </p>
         </div>
         <div className="spacer" />
-        {running ? (
-          <>
-            <button className="btn" disabled={bench.busy} onClick={() => act(() => api.restart(name))}>
-              ↻ Restart
+        <div className="row">
+          {running && bench.sites[0] && (
+            <button className="btn primary" onClick={() => openSite(bench.name, bench.sites[0].name, bench.sites[0].url, "/app")}>
+              Open {bench.sites.length > 1 ? bench.sites[0].name : "site"} ↗
             </button>
-            <button className="btn" disabled={bench.busy} onClick={() => act(() => api.stop(name))}>
-              ■ Stop
+          )}
+          {running ? (
+            <>
+              <button className="btn" disabled={bench.busy} onClick={() => act(() => api.restart(name))}>
+                Restart
+              </button>
+              <button className="btn" disabled={bench.busy} onClick={() => act(() => api.stop(name))}>
+                Stop
+              </button>
+            </>
+          ) : (
+            <button className="btn primary" disabled={bench.busy || bench.status !== "stopped"} onClick={() => act(() => api.start(name))}>
+              Start
             </button>
-          </>
-        ) : (
-          <button className="btn primary" disabled={bench.busy || bench.status !== "stopped"} onClick={() => act(() => api.start(name))}>
-            ▶ Start
-          </button>
-        )}
-        <a className="btn" href={bench.vscode_uri} title="Needs the VS Code Dev Containers extension">
-          Open in VS Code
-        </a>
+          )}
+          <a className="btn quiet" href={bench.vscode_uri} title="Needs the VS Code Dev Containers extension">
+            Open in VS Code
+          </a>
+        </div>
       </div>
 
       {activeJob && (
         <div className="banner info">
-          Working: <strong>{activeJob.title}</strong>{activeJob.stalled ? " (no output for a while)" : ""} —{" "}
-          <a href={`#/job/${activeJob.id}`}>view log or cancel</a>
+          <strong>{activeJob.title}</strong>
+          {activeJob.stalled ? " has had no output for a while." : " is running."} <a href={`#/job/${activeJob.id}`}>View log or cancel</a>
         </div>
       )}
       {failedCreate && (
         <div className="banner error">
-          Setup did not finish.{" "}
-          <a href={`#/job/${failedCreate.id}`}>Open the log and press Retry</a> — it continues from where it stopped.
+          Setup did not finish. <a href={`#/job/${failedCreate.id}`}>Open the log and press Retry</a>; it continues from the step that
+          failed.
         </div>
       )}
       {error && <div className="banner error">{error}</div>}
@@ -119,27 +128,29 @@ export default function BenchDetail({ name }: { name: string }) {
       {tab === "logs" && <LogViewer bench={bench.name} />}
       {tab === "terminal" && <TerminalTab bench={bench} act={act} />}
       {tab === "jobs" && (
-        <table className="table">
-          <tbody>
-            {jobs.map((j) => (
-              <tr key={j.id} className="clickable" onClick={() => navigate(`/job/${j.id}`)}>
-                <td>
-                  <JobStatus job={j} />
-                </td>
-                <td>{j.title}</td>
-                <td className="muted">{duration(j)}</td>
-                <td className="muted right">{ago(j.created)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <ul className="joblist">
+          {jobs.map((j) => (
+            <li key={j.id}>
+              <a href={`#/job/${j.id}`}>
+                <JobStatus job={j} />
+                <span className="job-title">{j.title}</span>
+                <span className="muted small">{duration(j)}</span>
+                <span className="muted small right">{ago(j.created)}</span>
+              </a>
+            </li>
+          ))}
+          {jobs.length === 0 && <li className="muted small">Nothing has run on this bench yet.</li>}
+        </ul>
       )}
 
-      <div className="danger-zone">
-        <button className="btn danger" disabled={bench.busy} onClick={() => setDeleting(true)}>
-          Delete bench
-        </button>
-      </div>
+      {tab === "overview" && (
+        <div className="danger-zone">
+          <button className="btn danger" disabled={bench.busy} onClick={() => setDeleting(true)}>
+            Delete bench…
+          </button>
+          <span className="muted small">Removes its sites, databases and code.</span>
+        </div>
+      )}
       {deleting && (
         <DeleteDialog
           bench={bench}
@@ -161,19 +172,61 @@ function SitesTab({ bench, act }: { bench: Bench; act: Act }) {
   const [siteName, setSiteName] = useState("");
   const [siteApps, setSiteApps] = useState<string[]>(bench.apps.map((a) => a.name));
   const [installPick, setInstallPick] = useState<Record<string, string>>({});
+  const [panel, setPanel] = useState<"" | "new" | "restore">(bench.sites.length ? "" : "new");
   const benchApps = bench.apps.map((a) => a.name);
+  const toggle = (p: "new" | "restore") => setPanel(panel === p ? "" : p);
 
   return (
     <div className="stack">
+      <div className="row">
+        <div className="spacer" />
+        <button className={`btn ${panel === "new" ? "on" : ""}`} onClick={() => toggle("new")} aria-expanded={panel === "new"}>
+          New site
+        </button>
+        <button className={`btn ${panel === "restore" ? "on" : ""}`} onClick={() => toggle("restore")} aria-expanded={panel === "restore"}>
+          Restore a backup file
+        </button>
+      </div>
+      {panel === "new" && (
+        <div className="panel sunken">
+          <h3>New site</h3>
+          <div className="row">
+            <input value={siteName} placeholder="mysite" onChange={(e) => setSiteName(e.target.value.toLowerCase())} />
+            <span className="muted">.localhost</span>
+          </div>
+          {benchApps.length > 0 && (
+            <div className="chips">
+              <span className="muted small">Install</span>
+              {benchApps.map((a) => (
+                <label key={a} className={`chip toggle ${siteApps.includes(a) ? "on" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={siteApps.includes(a)}
+                    onChange={() => setSiteApps(siteApps.includes(a) ? siteApps.filter((x) => x !== a) : [...siteApps, a])}
+                  />
+                  {a}
+                </label>
+              ))}
+            </div>
+          )}
+          <button
+            className="btn primary"
+            disabled={!siteName || bench.busy}
+            onClick={() => act(() => api.addSite(bench.name, siteName, siteApps))}
+          >
+            Create site
+          </button>
+        </div>
+      )}
+      {panel === "restore" && <RestoreUpload bench={bench} running={running} onStarted={(job) => navigate(`/job/${job.id}`)} />}
       {bench.sites.map((s) => {
         const missing = benchApps.filter((a) => !s.apps.includes(a));
         return (
-          <div key={s.name} className="card">
+          <div key={s.name} className="panel">
             <div className="row">
-              <strong>{s.name}</strong>
+              <h3>{s.name}</h3>
               <span className="muted small">{s.url}</span>
               <div className="spacer" />
-              <span className="muted tiny">auto-login as Administrator</span>
               <button
                 className={`btn ${running ? "primary" : ""}`}
                 disabled={!running}
@@ -187,15 +240,8 @@ function SitesTab({ bench, act }: { bench: Bench; act: Act }) {
               </button>
             </div>
             {!running && <div className="muted small">Bench is stopped — click Start above, then open the site.</div>}
-            <div className="chips">
-              <span className="chip">frappe</span>
-              {s.apps.map((a) => (
-                <span key={a} className="chip">
-                  {a}
-                </span>
-              ))}
-            </div>
-            <div className="row actions">
+            <div className="muted small">Apps: frappe{s.apps.length ? `, ${s.apps.join(", ")}` : ""}</div>
+            <div className="row">
               <button className="btn" disabled={bench.busy} onClick={() => act(() => api.siteOp(bench.name, s.name, "migrate"))}>
                 Migrate
               </button>
@@ -208,7 +254,15 @@ function SitesTab({ bench, act }: { bench: Bench; act: Act }) {
               {missing.length > 0 && (
                 <>
                   <div className="spacer" />
-                  <select value={installPick[s.name] ?? missing[0]} onChange={(e) => setInstallPick({ ...installPick, [s.name]: e.target.value })}>
+                  <select
+                    value={installPick[s.name] ?? missing[0]}
+                    onChange={(e) =>
+                      setInstallPick({
+                        ...installPick,
+                        [s.name]: e.target.value,
+                      })
+                    }
+                  >
                     {missing.map((a) => (
                       <option key={a}>{a}</option>
                     ))}
@@ -228,31 +282,6 @@ function SitesTab({ bench, act }: { bench: Bench; act: Act }) {
           </div>
         );
       })}
-
-      <div className="card">
-        <h4>New site</h4>
-        <div className="row">
-          <input value={siteName} placeholder="mysite" onChange={(e) => setSiteName(e.target.value.toLowerCase())} />
-          <span className="muted">.localhost</span>
-        </div>
-        <div className="chips">
-          {benchApps.map((a) => (
-            <label key={a} className={`chip toggle ${siteApps.includes(a) ? "on" : ""}`}>
-              <input
-                type="checkbox"
-                checked={siteApps.includes(a)}
-                onChange={() => setSiteApps(siteApps.includes(a) ? siteApps.filter((x) => x !== a) : [...siteApps, a])}
-              />
-              {a}
-            </label>
-          ))}
-        </div>
-        <button className="btn primary" disabled={!siteName || bench.busy} onClick={() => act(() => api.addSite(bench.name, siteName, siteApps))}>
-          Create site
-        </button>
-      </div>
-
-      <RestoreUpload bench={bench} running={running} onStarted={(job) => navigate(`/job/${job.id}`)} />
     </div>
   );
 }
@@ -261,9 +290,15 @@ function AppsTab({ bench, catalog, act }: { bench: Bench; catalog: Catalog; act:
   const present = bench.apps.map((a) => a.name);
   const available = catalog.apps.filter((a) => !present.includes(a.name));
   const [pick, setPick] = useState("");
-  const [custom, setCustom] = useState({ name: "", repo: "", branch: "", private: false });
+  const [custom, setCustom] = useState({
+    name: "",
+    repo: "",
+    branch: "",
+    private: false,
+  });
   const [token, setToken] = useState("");
   const [installOn, setInstallOn] = useState<string[]>([]);
+  const [adding, setAdding] = useState(false);
 
   const sitesPicker = (
     <div className="chips">
@@ -285,50 +320,68 @@ function AppsTab({ bench, catalog, act }: { bench: Bench; catalog: Catalog; act:
     <div className="stack">
       <AppsPanel bench={bench} act={act} />
 
-      <div className="card">
-        <h4>Add an app</h4>
-        <div className="row">
-          <select value={pick} onChange={(e) => setPick(e.target.value)}>
-            <option value="">From catalog…</option>
-            {available.map((a) => (
-              <option key={a.name} value={a.name} disabled={a.requires.some((r) => !present.includes(r))}>
-                {a.title} ({a.branches[bench.frappe_version]}){a.requires.some((r) => !present.includes(r)) ? ` — needs ${a.requires.join(", ")}` : ""}
-              </option>
-            ))}
-          </select>
-          <span className="muted small">or from Git:</span>
-          <input placeholder="app_name" value={custom.name} onChange={(e) => setCustom({ ...custom, name: e.target.value })} />
-          <input className="grow" placeholder="https://github.com/you/app" value={custom.repo} onChange={(e) => setCustom({ ...custom, repo: e.target.value })} />
-          <input placeholder="branch" value={custom.branch} onChange={(e) => setCustom({ ...custom, branch: e.target.value })} />
-          <label className="small">
-            <input type="checkbox" checked={custom.private} onChange={(e) => setCustom({ ...custom, private: e.target.checked })} /> private
-          </label>
-        </div>
-        {custom.private && (
-          <input type="password" placeholder="GitHub token" value={token} onChange={(e) => setToken(e.target.value)} />
-        )}
-        {bench.sites.length > 0 && sitesPicker}
-        <button
-          className="btn primary"
-          disabled={bench.busy || (!pick && !(custom.name && custom.repo))}
-          onClick={() =>
-            act(() =>
-              api.addApp(
-                bench.name,
-                pick ? { name: pick } : { name: custom.name, repo: custom.repo, branch: custom.branch || undefined, private: custom.private },
-                installOn,
-                token || undefined,
-              ),
-            )
-          }
-        >
-          Add app
+      <div>
+        <button className={`btn ${adding ? "on" : ""}`} onClick={() => setAdding(!adding)} aria-expanded={adding}>
+          Add an app
         </button>
       </div>
+      {adding && (
+        <div className="panel sunken">
+          <h3>Add an app</h3>
+          <div className="row">
+            <select value={pick} onChange={(e) => setPick(e.target.value)}>
+              <option value="">From catalog…</option>
+              {available.map((a) => (
+                <option key={a.name} value={a.name} disabled={a.requires.some((r) => !present.includes(r))}>
+                  {a.title} ({a.branches[bench.frappe_version]})
+                  {a.requires.some((r) => !present.includes(r)) ? ` — needs ${a.requires.join(", ")}` : ""}
+                </option>
+              ))}
+            </select>
+            <span className="muted small">or from Git:</span>
+            <input placeholder="app_name" value={custom.name} onChange={(e) => setCustom({ ...custom, name: e.target.value })} />
+            <input
+              className="grow"
+              placeholder="https://github.com/you/app"
+              value={custom.repo}
+              onChange={(e) => setCustom({ ...custom, repo: e.target.value })}
+            />
+            <input placeholder="branch" value={custom.branch} onChange={(e) => setCustom({ ...custom, branch: e.target.value })} />
+            <label className="small">
+              <input type="checkbox" checked={custom.private} onChange={(e) => setCustom({ ...custom, private: e.target.checked })} />{" "}
+              private
+            </label>
+          </div>
+          {custom.private && <input type="password" placeholder="GitHub token" value={token} onChange={(e) => setToken(e.target.value)} />}
+          {bench.sites.length > 0 && sitesPicker}
+          <button
+            className="btn primary"
+            disabled={bench.busy || (!pick && !(custom.name && custom.repo))}
+            onClick={() =>
+              act(() =>
+                api.addApp(
+                  bench.name,
+                  pick
+                    ? { name: pick }
+                    : {
+                        name: custom.name,
+                        repo: custom.repo,
+                        branch: custom.branch || undefined,
+                        private: custom.private,
+                      },
+                  installOn,
+                  token || undefined,
+                ),
+              )
+            }
+          >
+            Add app
+          </button>
+        </div>
+      )}
     </div>
   );
 }
-
 
 function TerminalTab({ bench, act }: { bench: Bench; act: Act }) {
   const [cmd, setCmd] = useState("bench ");
@@ -377,7 +430,10 @@ function SiteSettingsPanel({ bench, site, running }: { bench: Bench; site: strin
   useEffect(() => {
     if (!open || !running) return;
     setError("");
-    api.siteSettings(bench.name, site).then(setData).catch((e) => setError(e.message));
+    api
+      .siteSettings(bench.name, site)
+      .then(setData)
+      .catch((e) => setError(e.message));
   }, [open, running, bench.name, site]);
 
   const toggle = async (key: string, value: boolean) => {
@@ -405,8 +461,9 @@ function SiteSettingsPanel({ bench, site, running }: { bench: Bench; site: strin
 
   return (
     <div className="settings">
-      <button className="linkish small" onClick={() => setOpen(!open)}>
-        {open ? "▾" : "▸"} Settings — developer mode, server scripts, scheduler, maintenance…
+      <button className="linkish disclosure" onClick={() => setOpen(!open)}>
+        <span className="disc">{open ? "▾" : "▸"}</span> Site settings{" "}
+        <span className="muted small">developer mode, server scripts, scheduler, maintenance</span>
       </button>
       {open && !running && <div className="muted small">Start the bench to view and change settings.</div>}
       {open && running && (
@@ -471,81 +528,99 @@ function OverviewTab({
   const running = bench.status === "running";
   const down = running && !bench.busy ? downProcesses(st) : [];
   return (
-    <div className="stack">
+    <div className="stack loose">
+      <section className="pulse">
+        <ProcessRail st={st} labels={labels} stopped={!running} big />
+        {down.length > 0 ? (
+          <p className="small warn-text">
+            Not running: {down.map((d) => labels[d] ?? d).join(", ")}.{" "}
+            <a
+              href="#"
+              onClick={(e) => {
+                e.preventDefault();
+                goto("logs");
+              }}
+            >
+              Check the logs
+            </a>
+            , then{" "}
+            <a
+              href="#"
+              onClick={(e) => {
+                e.preventDefault();
+                act(() => api.restart(bench.name));
+              }}
+            >
+              restart the bench
+            </a>
+            .
+          </p>
+        ) : (
+          <p className="muted small">
+            {running ? "Every process of bench start is up." : "The bench is stopped. Start it to run its sites."}
+          </p>
+        )}
+      </section>
+
       <MetricTiles st={st} memTotal={memTotal} />
-      {down.length > 0 && (
-        <div className="banner warn">
-          Not running: {down.map((d) => labels[d] ?? d).join(", ")}.{" "}
-          <a href="#" onClick={(e) => { e.preventDefault(); goto("logs"); }}>Check the logs</a>, then{" "}
-          <a href="#" onClick={(e) => { e.preventDefault(); act(() => api.restart(bench.name)); }}>restart the bench</a>.
-        </div>
-      )}
+
       <div className="two-col">
-        <div className="card">
-          <h4>Processes</h4>
-          {!running ? (
-            <div className="muted small">Bench is stopped.</div>
-          ) : !st?.processes ? (
-            <div className="muted small">Checking…</div>
-          ) : (
-            <ul className="proc-list">
-              {Object.entries(labels).map(([k, label]) => (
-                <li key={k} className={st.processes![k] ? "up" : "down"}>
-                  <span className="pdot" />
-                  <span>{label}</span>
-                  <code className="tiny muted">{k}</code>
-                  <span className="spacer" />
-                  <span className="small">{st.processes![k] ? "running" : "not running"}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <div className="card">
-          <h4>Connection details</h4>
+        <section>
+          <div className="row">
+            <h2>Sites</h2>
+            <div className="spacer" />
+            <a
+              href="#"
+              className="small"
+              onClick={(e) => {
+                e.preventDefault();
+                goto("sites");
+              }}
+            >
+              Settings and backups
+            </a>
+          </div>
+          {bench.sites.length === 0 && <p className="muted small">No sites yet.</p>}
+          <ul className="plainlist">
+            {bench.sites.map((s) => (
+              <li key={s.name} className="row">
+                <div>
+                  <div>{s.name}</div>
+                  <div className="muted small">{s.apps.length ? `frappe, ${s.apps.join(", ")}` : "frappe only"}</div>
+                </div>
+                <div className="spacer" />
+                <button className="btn small-btn" disabled={!running} onClick={() => openSite(bench.name, s.name, s.url, "/app")}>
+                  Open ↗
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <section>
+          <h2>Connection details</h2>
           <dl className="kv small">
-            <dt>Frappe</dt>
-            <dd>{bench.frappe_version}</dd>
-            <dt>Web port</dt>
-            <dd>{bench.web_port}</dd>
-            <dt>Socket.io port</dt>
-            <dd>{bench.socketio_port}</dd>
+            <dt>Web</dt>
+            <dd>
+              <code>http://&lt;site&gt;:{bench.web_port}</code>
+            </dd>
+            <dt>Socket.io</dt>
+            <dd>
+              <code>{bench.socketio_port}</code>
+            </dd>
             <dt>Database</dt>
             <dd>
-              MariaDB {bench.mariadb} (<code>benchdesk-mariadb-{bench.mariadb.replace(".", "-")}</code>)
-            </dd>
-            <dt>Container</dt>
-            <dd>
-              <code>{bench.container_name}</code>
+              MariaDB {bench.mariadb} in <code>benchdesk-mariadb-{bench.mariadb.replace(".", "-")}</code>
             </dd>
             <dt>Code</dt>
             <dd>
-              <code>/workspace/frappe-bench</code> in the container
+              <code>/workspace/frappe-bench</code> in <code>{bench.container_name}</code>
             </dd>
             <dt>Shell</dt>
             <dd>
               <code>docker exec -it {bench.container_name} bash</code>
             </dd>
           </dl>
-        </div>
-      </div>
-      <div className="card">
-        <div className="row">
-          <h4 style={{ margin: 0 }}>Sites</h4>
-          <div className="spacer" />
-          <a href="#" className="small" onClick={(e) => { e.preventDefault(); goto("sites"); }}>Manage sites →</a>
-        </div>
-        {bench.sites.length === 0 && <div className="muted small">No sites yet.</div>}
-        {bench.sites.map((s) => (
-          <div key={s.name} className="row site-line">
-            <strong>{s.name}</strong>
-            <span className="muted small">{s.apps.length ? s.apps.join(", ") : "frappe only"}</span>
-            <div className="spacer" />
-            <button className="btn small-btn" disabled={!running} onClick={() => openSite(bench.name, s.name, s.url, "/app")}>
-              Open ↗
-            </button>
-          </div>
-        ))}
+        </section>
       </div>
     </div>
   );

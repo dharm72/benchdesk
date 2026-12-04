@@ -17,12 +17,28 @@ export function BenchStatus({ bench }: { bench: Bench }) {
   } else if (bench.status === "creating") {
     tone = "blue";
   }
-  return <span className={`pill ${tone}`}>{label}</span>;
+  return (
+    <span className={`status ${tone}`}>
+      <i aria-hidden />
+      {label}
+    </span>
+  );
 }
 
 export function JobStatus({ job }: { job: Job }) {
-  const tone = { queued: "grey", running: "blue", done: "green", failed: "red", cancelled: "amber" }[job.status];
-  return <span className={`pill ${tone}`}>{job.status}</span>;
+  const tone = {
+    queued: "grey",
+    running: "blue",
+    done: "green",
+    failed: "red",
+    cancelled: "amber",
+  }[job.status];
+  return (
+    <span className={`status ${tone}`}>
+      <i aria-hidden />
+      {job.status}
+    </span>
+  );
 }
 
 export function ago(ts: number | null): string {
