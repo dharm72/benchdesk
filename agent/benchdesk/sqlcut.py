@@ -146,7 +146,7 @@ def cut(src: str, dst: str | None, skip: set[str], progress=None) -> dict:
             out.close()
     missing = sorted(t for t in skip if t not in created and t not in stats)
     return {"tables": stats, "bytes_in": bytes_in, "bytes_out": bytes_out,
-            "seconds": round(time.time() - started, 1), "skipped": sorted(skip & set(stats)),
+            "seconds": round(time.time() - started, 1), "skipped": sorted(skip & (created | set(stats))),
             "not_in_backup": missing, "tables_seen": len(created | set(stats))}
 
 
@@ -169,7 +169,7 @@ def report(result: dict, top: int = 25, out=None) -> None:
     dropped = sum(st["bytes"] for st in result["tables"].values() if st["skipped"])
     print(f"\nRead {_human(result['bytes_in'])} of SQL in {result['seconds']}s "
           f"({result['tables_seen']} tables).", file=out)
-    if dropped:
+    if result["skipped"]:
         print(f"Dropped rows of {len(result['skipped'])} tables: {_human(dropped)} "
               f"({dropped / total:.0%} of the data). Kept: {_human(result['bytes_out'])}.", file=out)
     if result["not_in_backup"]:

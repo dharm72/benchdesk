@@ -175,8 +175,8 @@ def main() -> int:
         job = agent.wait_job(agent.call("POST", f"/api/benches/{name}/command", {
             "command": f"bench --site {site} execute frappe.db.table_exists --args \"['Version']\""})["id"], 300)
         log = "\n".join(agent.call("GET", f"/api/jobs/{job['id']}/log", None)["lines"][-15:])
-        check(args.demo or "True" in log, "tabVersion exists again after migrate")
-        if not args.demo and "True" not in log:
+        check(args.demo or "true" in log.lower(), "tabVersion exists again after migrate")
+        if not args.demo and "true" not in log.lower():
             print(log)
 
     print("== open site")
