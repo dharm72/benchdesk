@@ -34,8 +34,8 @@
   background: var(--page);
   -webkit-font-smoothing: antialiased;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
+/* theme: follows the system unless the user picks light or dark (data-theme on <html>) */
+:root[data-theme="dark"] {
     --page: #121418;
     --mist: #191c21;
     --line: #272b32;
@@ -52,8 +52,30 @@
     --amber-soft: #2b2314;
     --idle: #3a3f48;
     --log-bg: #0d0f12;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --page: #121418;
+    --mist: #191c21;
+    --line: #272b32;
+    --line-strong: #363b44;
+    --text: #eceef2;
+    --muted: #8f96a2;
+    --accent: #a497ff;
+    --accent-soft: #24213d;
+    --green: #4cc98a;
+    --green-soft: #14281d;
+    --red: #f07a70;
+    --red-soft: #2e1817;
+    --amber: #e8b052;
+    --amber-soft: #2b2314;
+    --idle: #3a3f48;
+    --log-bg: #0d0f12;
+    color-scheme: dark;
   }
 }
+:root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; }
 body { margin: 0; }
 a { color: var(--accent); text-decoration: none; }
@@ -409,3 +431,9 @@ tr.clickable:hover { background: var(--mist); }
 .apps-table .btn.danger { padding-left: 10px; }
 
 a.btn.is-disabled { opacity: .45; cursor: not-allowed; }
+
+/* theme switch */
+.theme-switch { display: inline-flex; border: 1px solid var(--line); border-radius: 99px; padding: 2px; gap: 2px; }
+.theme-switch button { border: none; background: none; color: var(--muted); font: inherit; font-size: 12.5px; padding: 3px 10px; border-radius: 99px; cursor: pointer; }
+.theme-switch button:hover { color: var(--text); }
+.theme-switch button.on { background: var(--mist); color: var(--text); font-weight: 500; }

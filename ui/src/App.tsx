@@ -6,6 +6,48 @@ import BenchDetail from "./pages/BenchDetail";
 import JobPage from "./pages/JobPage";
 import JobToasts from "./components/Toasts";
 
+type Theme = "system" | "light" | "dark";
+const THEME_KEY = "benchdesk.theme";
+
+function readTheme(): Theme {
+  try {
+    const t = localStorage.getItem(THEME_KEY);
+    return t === "light" || t === "dark" ? t : "system";
+  } catch {
+    return "system";
+  }
+}
+
+function applyTheme(t: Theme) {
+  if (t === "system") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", t);
+}
+applyTheme(readTheme());
+
+/** System / Light / Dark: remembered in this browser. */
+function ThemeSwitch() {
+  const [theme, setTheme] = useState<Theme>(readTheme);
+  const pick = (t: Theme) => {
+    setTheme(t);
+    applyTheme(t);
+    try {
+      if (t === "system") localStorage.removeItem(THEME_KEY);
+      else localStorage.setItem(THEME_KEY, t);
+    } catch {
+      /* storage unavailable: applies until reload */
+    }
+  };
+  return (
+    <div className="theme-switch" role="group" aria-label="Theme">
+      {(["system", "light", "dark"] as Theme[]).map((t) => (
+        <button key={t} className={theme === t ? "on" : ""} aria-pressed={theme === t} onClick={() => pick(t)}>
+          {t[0].toUpperCase() + t.slice(1)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function navigate(path: string) {
   location.hash = path;
 }
@@ -81,6 +123,7 @@ export default function App() {
           BenchDesk
         </a>
         <div className="spacer" />
+        <ThemeSwitch />
         <a className="btn primary" href="#/new">
           New bench
         </a>
