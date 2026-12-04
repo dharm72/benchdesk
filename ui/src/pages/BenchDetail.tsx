@@ -5,6 +5,7 @@ import { ago, BenchStatus, duration, JobStatus } from "../components/Status";
 import DeleteDialog from "../components/DeleteDialog";
 import { BackupsPanel, RestoreUpload } from "../components/Backups";
 import LogViewer from "../components/LogViewer";
+import AppsPanel from "../components/AppsPanel";
 import { MetricTiles, downProcesses } from "../components/Metrics";
 import { useStats } from "../lib";
 
@@ -282,35 +283,7 @@ function AppsTab({ bench, catalog, act }: { bench: Bench; catalog: Catalog; act:
 
   return (
     <div className="stack">
-      <table className="table">
-        <thead>
-          <tr>
-            <th>App</th>
-            <th>Branch</th>
-            <th>Repo</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>frappe</td>
-            <td>
-              <code>{bench.frappe_version}</code>
-            </td>
-            <td className="muted small">github.com/frappe/frappe</td>
-          </tr>
-          {bench.apps.map((a) => (
-            <tr key={a.name}>
-              <td>
-                {a.name} {a.private && <span className="pill grey tiny">private</span>}
-              </td>
-              <td>
-                <code>{a.branch || "default"}</code>
-              </td>
-              <td className="muted small">{a.repo.replace("https://", "")}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <AppsPanel bench={bench} act={act} />
 
       <div className="card">
         <h4>Add an app</h4>

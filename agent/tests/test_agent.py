@@ -1209,3 +1209,56 @@ def test_slim_copy_refuses_core_tables_and_accepts_custom_ones():
     import pytest as _pt
     with _pt.raises(SystemExit):
         sqlcut.main(["a.sql.gz", "b.sql.gz", "--skip", "DocType"])
+
+
+def test_app_operations_api_and_guards(env):
+    client, store, backend = env
+    site = _bench_with_site(client, "ap", "a")
+    job = client.post("/api/benches/ap/apps/update", json={"apps": ["erpnext"], "local_changes": "stash",
+                                                           "github_token": "ghp_secret123"}).json()
+    job = wait_job(client, job["id"])
+    names = [s["name"] for s in job["steps"]]
+    assert "Update erpnext" in names and "Migrate sites that use them" in names and names[-1] == "Summary"
+    script = next(s[2] for s in backend.scripts if "Fetching" in s[2])
+    assert "git stash push" in script and "--ff-only" in script and "extraheader" in script
+    log = "\n".join(client.get(f"/api/jobs/{job['id']}/log").json()["lines"])
+    assert "ghp_secret123" not in log
+    import base64 as _b64
+    import json as _json
+    saved = _json.dumps(store.get_job(job["id"]))
+    assert "ghp_secret123" not in saved and _b64.b64encode(b"x-access-token:ghp_secret123").decode() not in saved
+    all_apps = client.post("/api/benches/ap/apps/update", json={}).json()
+    assert wait_job(client, all_apps["id"])["title"] == "Update 2 apps"
+    assert client.post("/api/benches/ap/apps/update", json={"apps": ["nope"]}).status_code == 404
+    assert client.post("/api/benches/ap/apps/update", json={"local_changes": "reset"}).status_code == 422
+    for bad in ["x; rm -rf /", "../evil", "-f", "a..b"]:
+        r = client.post("/api/benches/ap/apps/erpnext/switch-branch", json={"branch": bad})
+        assert r.status_code == 422, bad
+    sw = client.post("/api/benches/ap/apps/erpnext/switch-branch", json={"branch": "develop"}).json()
+    assert wait_job(client, sw["id"])["status"] == "done"
+    assert store.get_bench("ap")["apps"][0]["branch"] == "develop"
+    # remove/uninstall guards
+    assert client.delete("/api/benches/ap/apps/frappe").status_code == 422
+    r = client.delete("/api/benches/ap/apps/erpnext")
+    assert r.status_code == 409 and "uninstall it there first" in r.json()["detail"]
+    assert client.post(f"/api/benches/ap/sites/{site}/uninstall-app/frappe", json={}).status_code == 422
+    un = client.post(f"/api/benches/ap/sites/{site}/uninstall-app/erpnext", json={"backup": True}).json()
+    assert wait_job(client, un["id"])["status"] == "done"
+    assert store.get_bench("ap")["sites"][0]["apps"] == []
+    rm = client.delete("/api/benches/ap/apps/erpnext").json()
+    assert wait_job(client, rm["id"])["status"] == "done"
+    assert store.get_bench("ap")["apps"] == []
+
+
+def test_update_step_is_valid_bash_and_branch_rules():
+    import subprocess
+    from benchdesk import appops
+    for mode in ("skip", "stash"):
+        s = appops.update_app_step("erpnext", mode, "tok").script
+        assert subprocess.run(["bash", "-n"], input=s, text=True).returncode == 0
+    for st in appops.switch_branch_plan({"frappe_version": "version-15", "name": "b", "sites": [
+            {"name": "s.localhost", "apps": ["erpnext"]}]}, "erpnext", "version-15"):
+        if st.kind == "exec":
+            assert subprocess.run(["bash", "-n"], input=st.script, text=True).returncode == 0, st.name
+    assert appops.branch_problem("version-15") is None and appops.branch_problem("feat/x-1") is None
+    assert appops.branch_problem("a b") and appops.branch_problem("x.lock")

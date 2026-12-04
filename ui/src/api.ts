@@ -100,6 +100,28 @@ export type RestoreOptions = {
 
 export type SlimTable = { table: string; label: string; recommended: boolean; why: string };
 
+export type AppStatus = {
+  name: string;
+  git: boolean;
+  branch: string;
+  detached: boolean;
+  commit: string;
+  subject: string;
+  date: string;
+  author: string;
+  upstream: string;
+  remote: string;
+  url: string;
+  ahead: number | null;
+  behind: number | null;
+  changed: number;
+  changed_files: string[];
+  stashes: number;
+  fetched: number | null;
+  shallow: boolean;
+  sites: string[];
+};
+
 export type AppSpec = { name: string; repo?: string; branch?: string; private?: boolean; requires?: string[] };
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -170,6 +192,16 @@ export const api = {
   backupUrl: (name: string, site: string, file: string) => `/api/benches/${name}/sites/${site}/backups/${encodeURIComponent(file)}`,
   restoreBackup: (name: string, site: string, backup_id: string, with_files: boolean, opts: RestoreOptions) =>
     request<Job>("POST", `/api/benches/${name}/sites/${site}/restore`, { backup_id, with_files, ...opts }),
+  appsStatus: (name: string) => request<{ apps: AppStatus[] }>("GET", `/api/benches/${name}/apps/status`),
+  appBranches: (name: string, app: string, github_token?: string) =>
+    request<{ branches: string[] }>("POST", `/api/benches/${name}/apps/${app}/branches`, { github_token }),
+  updateApps: (name: string, apps: string[], local_changes: "skip" | "stash", github_token?: string) =>
+    request<Job>("POST", `/api/benches/${name}/apps/update`, { apps, local_changes, github_token }),
+  switchBranch: (name: string, app: string, branch: string, local_changes: "skip" | "stash", github_token?: string) =>
+    request<Job>("POST", `/api/benches/${name}/apps/${app}/switch-branch`, { branch, local_changes, github_token }),
+  uninstallApp: (name: string, site: string, app: string, backup: boolean) =>
+    request<Job>("POST", `/api/benches/${name}/sites/${site}/uninstall-app/${app}`, { backup }),
+  removeApp: (name: string, app: string) => request<Job>("DELETE", `/api/benches/${name}/apps/${app}`),
   command: (name: string, command: string) => request<Job>("POST", `/api/benches/${name}/command`, { command }),
   logs: (name: string, lines = 300) => request<{ lines: string[] }>("GET", `/api/benches/${name}/logs?lines=${lines}`),
   jobs: (bench?: string) => request<Job[]>("GET", `/api/jobs${bench ? `?bench=${bench}` : ""}`),

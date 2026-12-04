@@ -120,6 +120,28 @@ Later benches reuse those downloads.
   Apps in the backup that this bench doesn't have are removed from the copy so it still loads.
 * Encrypted backups: give the source site's encryption key.
 
+## Updating apps and switching branches
+
+The **Apps** tab shows each app's branch, last commit, uncommitted changes, local commits
+and how many new commits are waiting upstream.
+
+- **Update / Update all** fetches and fast-forwards. It never merges or rebases, so a
+  developer's work is never overwritten:
+  - an app with **uncommitted changes** is skipped, or — if you choose *stash my changes* —
+    stashed, updated and the changes put back (if they conflict, they stay safe in
+    `git stash list`);
+  - an app with **local commits** that aren't on the remote is skipped.
+
+  Afterwards BenchDesk installs requirements, migrates only the sites that use a changed
+  app, builds its assets and restarts the bench. Nothing updates on its own.
+- **Branch…** switches one app to another branch (e.g. `version-15` → `develop`, or a
+  feature branch), then does the same requirements/migrate/build/restart.
+- **Uninstall…** removes an app from one site (backup first, on by default).
+- **Remove** takes an app off the bench once no site uses it; the folder is moved to
+  `archived/apps/`, so the code is kept.
+- Private apps: enter a GitHub token in the Apps tab; it's used for that job only and
+  never saved in the app's git config.
+
 ## Huge backups (tens of GB)
 
 In most production databases, half or more of the size is history and logs —

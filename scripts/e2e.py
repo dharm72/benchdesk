@@ -38,6 +38,17 @@ class Agent:
                 return json.loads(detail)
             raise SystemExit(f"{method} {path} -> {e.code}: {detail}") from None
 
+    def raw(self, method: str, path: str, body: dict | None = None) -> int:
+        """Just the HTTP status (for checks that expect an error)."""
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json", "Origin": self.base})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
     def wait_job(self, job_id: str, timeout: int) -> dict:
         start, last_step = time.time(), None
         while time.time() - start < timeout:
@@ -190,6 +201,30 @@ def main() -> int:
         check(who == 200, f"one-time session is logged in -> {who}")
         anon = http_status(f"http://127.0.0.1:{port}/api/method/frappe.auth.get_logged_user", host=site)
         check(anon in (401, 403), f"without it you are a guest -> {anon}")
+
+    print("== apps: git status, branches, safe update")
+    st = agent.call("GET", f"/api/benches/{name}/apps/status")["apps"]
+    fr = next((a for a in st if a["name"] == "frappe"), {})
+    check(fr.get("git") and fr.get("branch") == args.version, f"frappe on {fr.get('branch')} at {fr.get('commit')}")
+    check(fr.get("sites") == [site], f"frappe used by {fr.get('sites')}")
+    br = agent.call("POST", f"/api/benches/{name}/apps/frappe/branches", {})["branches"]
+    check(args.version in br, f"remote branches listed ({len(br)})")
+    job = agent.wait_job(agent.call("POST", f"/api/benches/{name}/apps/update", {"apps": []})["id"], 2400)
+    log = "\n".join(agent.call("GET", f"/api/jobs/{job['id']}/log")["lines"])
+    check(job["status"] == "done", f"update all apps: {job['status']} {job.get('error') or ''}")
+    check(args.demo or "BENCHDESK_RESULT frappe" in log, "frappe checked for updates")
+    if not args.demo:
+        status = 0
+        for _ in range(36):
+            status = http_status(f"http://127.0.0.1:{port}/api/method/ping", host=site)
+            if status == 200:
+                break
+            time.sleep(5)
+        check(status == 200, f"site answers after update + restart -> {status}")
+    bad = agent.raw("POST", f"/api/benches/{name}/apps/frappe/switch-branch", {"branch": "x; rm -rf /"})
+    check(bad == 422, f"bad branch name refused -> {bad}")
+    bad = agent.raw("DELETE", f"/api/benches/{name}/apps/frappe")
+    check(bad == 422, f"frappe can't be removed -> {bad}")
 
     print("== stop / start")
     job = agent.wait_job(agent.call("POST", f"/api/benches/{name}/stop")["id"], 300)

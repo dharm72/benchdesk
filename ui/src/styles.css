@@ -292,3 +292,18 @@ input.valid { border-color: var(--green); }
 .slim-list input { margin-top: 2px; }
 .slim-extra { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
 .slim-extra input { width: 100%; }
+
+/* ---------- apps (git) ---------- */
+.update-opts { flex-wrap: wrap; gap: 12px; }
+.update-opts label { display: inline-flex; gap: 5px; align-items: center; }
+.update-opts .token { margin-left: auto; min-width: 220px; }
+.apps-table td { vertical-align: top; }
+.apps-table td:nth-child(2) code { white-space: nowrap; }
+.apps-table .state .pill { margin: 0 4px 3px 0; display: inline-block; }
+.apps-table .app-actions { white-space: nowrap; text-align: right; }
+.apps-table .app-actions .btn { padding: 5px 10px; margin-left: 4px; }
+.apps-table tr.sub td { background: var(--bg); }
+.btn.on { border-color: var(--accent); color: var(--accent); }
+.branch-switch { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.warn-text { color: var(--amber); }
+@media (max-width: 900px) { .apps-table .app-actions { white-space: normal; } }

@@ -19,7 +19,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, backups, catalog, plans, security, site_settings, sqlcut, stats, validation
+from . import appops, __version__, backups, catalog, plans, security, site_settings, sqlcut, stats, validation
 from .jobs import JobRunner
 from .store import Store
 
@@ -84,6 +84,26 @@ class RestoreRequest(BaseModel):
     migrate: bool = True
     encryption_key: str | None = None
     skip_tables: list[str] = Field(default_factory=list)
+
+
+class UpdateApps(BaseModel):
+    apps: list[str] = Field(default_factory=list)   # empty = all apps on the bench
+    local_changes: str = "skip"                      # "skip" | "stash"
+    github_token: str | None = None
+
+
+class SwitchBranch(BaseModel):
+    branch: str
+    local_changes: str = "skip"
+    github_token: str | None = None
+
+
+class TokenOnly(BaseModel):
+    github_token: str | None = None
+
+
+class UninstallApp(BaseModel):
+    backup: bool = True
 
 
 class OpenSite(BaseModel):
@@ -675,6 +695,97 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         if "\n" in cmd:
             raise HTTPException(422, "One command at a time")
         return submit(name, cmd, plans.site_command_plan(bench, cmd, cmd))
+
+    # ----------------------------------------------------------------- apps (git)
+    def bench_app_names(bench: dict) -> list[str]:
+        return ["frappe"] + [a["name"] for a in bench.get("apps", [])]
+
+    def check_app(bench: dict, app: str) -> None:
+        if not appops.APP_RE.match(app) or app not in bench_app_names(bench):
+            raise HTTPException(404, f"No app {app} on {bench['name']}")
+
+    def check_mode(mode: str) -> None:
+        if mode not in ("skip", "stash"):
+            raise HTTPException(422, "local_changes must be 'skip' or 'stash'")
+
+    @app.get("/api/benches/{name}/apps/status")
+    def apps_status(name: str):
+        bench = get_bench(name)
+        container = require_running(bench)
+        code, out = backend.exec_output(container, appops.status_script())
+        apps = appops.parse_status(out) if code == 0 else None
+        if apps is None:
+            raise HTTPException(500, "Could not read the apps: " + (out.strip()[-300:] or f"exit {code}"))
+        sites = bench.get("sites", [])
+        for a in apps:
+            a["sites"] = [s["name"] for s in sites if a["name"] == "frappe" or a["name"] in s["apps"]]
+        return {"apps": apps}
+
+    @app.post("/api/benches/{name}/apps/{app_name}/branches")
+    def app_branches(name: str, app_name: str, req: TokenOnly):
+        github_token = req.github_token
+        bench = get_bench(name)
+        check_app(bench, app_name)
+        container = require_running(bench)
+        code, out = backend.exec_output(container, appops.branches_script(app_name, github_token))
+        if code != 0:
+            msg = out.strip()[-300:]
+            if github_token:
+                msg = msg.replace(github_token, "******")
+            raise HTTPException(502, "Could not list branches (private repo? add a GitHub token): " + msg)
+        return {"branches": [b for b in out.split() if appops.BRANCH_RE.match(b)][:500]}
+
+    @app.post("/api/benches/{name}/apps/update")
+    def update_apps(name: str, req: UpdateApps):
+        bench = guarded(name)
+        check_mode(req.local_changes)
+        apps = req.apps or bench_app_names(bench)
+        for a in apps:
+            check_app(bench, a)
+        title = f"Update {apps[0]}" if len(apps) == 1 else f"Update {len(apps)} apps"
+        return submit(name, title, appops.update_plan(bench, apps, req.local_changes, req.github_token),
+                      appops.token_secrets(req.github_token))
+
+    @app.post("/api/benches/{name}/apps/{app_name}/switch-branch")
+    def switch_branch(name: str, app_name: str, req: SwitchBranch):
+        bench = guarded(name)
+        check_app(bench, app_name)
+        check_mode(req.local_changes)
+        branch = req.branch.strip()
+        problem = appops.branch_problem(branch)
+        if problem:
+            raise HTTPException(422, problem)
+        return submit(name, f"Switch {app_name} to {branch}",
+                      appops.switch_branch_plan(bench, app_name, branch, req.local_changes, req.github_token),
+                      appops.token_secrets(req.github_token))
+
+    @app.post("/api/benches/{name}/sites/{site}/uninstall-app/{app_name}")
+    def uninstall_app(name: str, site: str, app_name: str, req: UninstallApp):
+        bench = guarded(name)
+        s = get_site(bench, site)
+        check_app(bench, app_name)
+        if app_name == "frappe":
+            raise HTTPException(422, "frappe can't be uninstalled from a site")
+        if app_name not in s["apps"]:
+            raise HTTPException(409, f"{app_name} is not installed on {site}")
+        needs = [a for a in appops.dependents(bench, app_name) if a in s["apps"]]
+        if needs:
+            raise HTTPException(409, f"Uninstall {', '.join(needs)} first: it needs {app_name}")
+        return submit(name, f"Uninstall {app_name} from {site}", appops.uninstall_plan(bench, site, app_name, req.backup))
+
+    @app.delete("/api/benches/{name}/apps/{app_name}")
+    def remove_app(name: str, app_name: str):
+        bench = guarded(name)
+        check_app(bench, app_name)
+        if app_name == "frappe":
+            raise HTTPException(422, "frappe can't be removed from a bench")
+        on = [s["name"] for s in bench.get("sites", []) if app_name in s["apps"]]
+        if on:
+            raise HTTPException(409, f"{app_name} is installed on {', '.join(on)}; uninstall it there first")
+        needs = appops.dependents(bench, app_name)
+        if needs:
+            raise HTTPException(409, f"Remove {', '.join(needs)} first: it needs {app_name}")
+        return submit(name, f"Remove {app_name} from {name}", appops.remove_plan(bench, app_name))
 
     @app.get("/api/benches/{name}/logs")
     def bench_logs(name: str, lines: int = 300):

@@ -500,3 +500,22 @@ class JobRunner:
                 if s["name"] == site and app not in s["apps"]:
                     s["apps"].append(app)
         self.store.update_bench(job["bench"], fn)
+
+    def _action_set_app_branch(self, job, log, app, branch):
+        def fn(b):
+            for a in b.get("apps", []):
+                if a["name"] == app:
+                    a["branch"] = branch
+        self.store.update_bench(job["bench"], fn)
+
+    def _action_unrecord_site_app(self, job, log, site, app):
+        def fn(b):
+            for s in b.get("sites", []):
+                if s["name"] == site:
+                    s["apps"] = [x for x in s["apps"] if x != app]
+        self.store.update_bench(job["bench"], fn)
+
+    def _action_unrecord_app(self, job, log, app):
+        def fn(b):
+            b["apps"] = [a for a in b.get("apps", []) if a["name"] != app]
+        self.store.update_bench(job["bench"], fn)

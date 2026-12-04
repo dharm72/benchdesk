@@ -107,6 +107,24 @@ class DemoBackend:
                           {"name": f"{stamp}-{pre}-files.tar", "size": 120_000_000, "mtime": now - ago},
                           {"name": f"{stamp}-{pre}-private-files.tar", "size": 35_000_000, "mtime": now - ago}]
             return 0, "BENCHDESK_JSON " + json.dumps(files)
+        if "APPS_JSON" in script:
+            import time as _t
+            names = ["frappe", "erpnext", "hrms", "my_custom_app"]
+            apps = []
+            for i, n in enumerate(names):
+                apps.append({"name": n, "git": True, "branch": "develop" if n == "my_custom_app" else "version-15",
+                             "detached": False, "commit": f"a1b2c3{i}", "subject": "fix: something useful",
+                             "date": "2026-12-01T10:00:00+05:30", "author": "Demo Dev",
+                             "upstream": f"upstream/{'develop' if n == 'my_custom_app' else 'version-15'}",
+                             "remote": "upstream", "url": f"https://github.com/example/{n}",
+                             "ahead": 2 if n == "my_custom_app" else 0, "behind": [12, 3, 0, 1][i],
+                             "changed": 3 if n == "my_custom_app" else 0,
+                             "changed_files": ["my_custom_app/api.py", "my_custom_app/hooks.py", "README.md"]
+                             if n == "my_custom_app" else [],
+                             "stashes": 0, "fetched": _t.time() - 3600 * (i + 1), "shallow": n != "my_custom_app"})
+            return 0, "APPS_JSON " + json.dumps(apps)
+        if "ls-remote --heads" in script:
+            return 0, "develop\nmain\nversion-14\nversion-15\nversion-16\n"
         if "site_state" in script and "BENCHDESK_SID" not in script:
             return 0, 'ok:["frappe", "erpnext"]'
         vals = self.state.setdefault("_settings", {"developer_mode": True, "server_script_enabled": False,
