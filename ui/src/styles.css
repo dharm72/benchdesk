@@ -407,3 +407,5 @@ tr.clickable:hover { background: var(--mist); }
 .apps-table th:first-child, .apps-table td:first-child { padding-left: 0; }
 .apps-table .btn { font-weight: 500; }
 .apps-table .btn.danger { padding-left: 10px; }
+
+a.btn.is-disabled { opacity: .45; cursor: not-allowed; }

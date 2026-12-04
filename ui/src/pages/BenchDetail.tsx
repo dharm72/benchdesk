@@ -85,7 +85,12 @@ export default function BenchDetail({ name }: { name: string }) {
               Start
             </button>
           )}
-          <a className="btn quiet" href={bench.vscode_uri} title="Needs the VS Code Dev Containers extension">
+          <a
+            className={`btn quiet ${running ? "" : "is-disabled"}`}
+            href={running ? bench.vscode_uri : undefined}
+            aria-disabled={!running}
+            title={running ? "Opens the bench in VS Code (needs the Dev Containers extension)" : "Start the bench first, then open it in VS Code"}
+          >
             Open in VS Code
           </a>
         </div>
