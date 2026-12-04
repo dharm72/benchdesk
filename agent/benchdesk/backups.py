@@ -120,14 +120,29 @@ def restore_step(site: str, db_file: str, public: str | None, private: str | Non
                 + f'echo "Making a slim copy (leaving {len(opts.skip_tables)} history/log tables empty)..."\n'
                 + f'python3 {SQLCUT_PATH} {q(db_file)} "$SLIM" --no-preset {skips}\n')
         source = '"$SLIM"'
-    cmd = (f"bench --site {q(site)} restore {source if opts.skip_tables else q(db_file)} "
-           f"--db-root-password {q(db_root_password)} --force")
+    src = source if opts.skip_tables else q(db_file)
+    key = f" --encryption-key {q(opts.encryption_key)}" if opts.encryption_key else ""
+    full = f"bench --site {q(site)} restore {src} --db-root-password {q(db_root_password)} --force{key}"
     if public:
-        cmd += f" --with-public-files {q(public)}"
+        full += f" --with-public-files {q(public)}"
     if private:
-        cmd += f" --with-private-files {q(private)}"
-    if opts.encryption_key:
-        cmd += f" --encryption-key {q(opts.encryption_key)}"
+        full += f" --with-private-files {q(private)}"
+    # Backups made with `bench backup --exclude/--include` are "partial": Frappe refuses
+    # `restore` for them. `partial-restore` loads them into the existing site, so the
+    # left-out tables stay there (empty for a new site). Files are unpacked the way
+    # Frappe's restore does it.
+    unpack = ""
+    for tar in (public, private):
+        if tar:
+            unpack += (f'  cp {q(tar)} "sites/{site}/" && (cd "sites/{site}" && '
+                       f'tar xf "$(basename {q(tar)})" --strip 2 && rm -f "$(basename {q(tar)})")\n')
+    cmd = f"""KIND=$(python3 -c "import gzip,sys; p=sys.argv[1]; f=gzip.open(p) if p.endswith('.gz') else open(p,'rb'); print('partial' if b'Partial Backup' in f.read(256) else 'full')" {src})
+if [ "$KIND" = partial ]; then
+  echo "This is a partial backup (made with --exclude/--include): using partial-restore"
+  bench --site {q(site)} partial-restore {src}{key}
+{unpack}else
+  {full}
+fi"""
     body = (plans.DB_CLIENT_CONF + slim
             + f'echo "Restoring {site} from $(basename {q(db_file)}) — large databases take a while"\n'
             + cmd + "\n")

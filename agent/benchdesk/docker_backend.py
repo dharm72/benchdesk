@@ -166,7 +166,10 @@ class DockerBackend:
         if c is None:
             image = f"mariadb:{version}"
             self._pull(image, log)
-            cmd = ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+            cmd = ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci",
+                   # development speed settings, permanent for containers created from now on
+                   f"--innodb-buffer-pool-size={self._buffer_pool_size()}",
+                   "--innodb-flush-log-at-trx-commit=2"]
             if version.startswith("10."):
                 cmd += ["--skip-character-set-client-handshake", "--skip-innodb-read-only-compressed"]
             log(f"Creating {name}")
@@ -182,7 +185,10 @@ class DockerBackend:
         log("Waiting for MariaDB to accept connections...")
         deadline = time.time() + 120
         while time.time() < deadline:
-            code, _ = c.exec_run(["mariadb-admin", "ping", "-uroot", f"-p{root_password}", "--silent"])
+            # Over TCP: on first start the image runs a temporary setup server without
+            # networking, then restarts; only the real server answers on 127.0.0.1:3306.
+            code, _ = c.exec_run(["mariadb-admin", "ping", "-h", "127.0.0.1", "--protocol=tcp",
+                                  "-uroot", f"-p{root_password}", "--silent"])
             if code == 0:
                 log("MariaDB is ready")
                 self._tune_mariadb(c, root_password, log)
@@ -190,21 +196,26 @@ class DockerBackend:
             time.sleep(2)
         raise RuntimeError(f"MariaDB {version} did not become ready in 120s; check `docker logs {name}`")
 
+    def _buffer_pool_size(self) -> int:
+        """1/6 of Docker's memory, between 256 MB and 2 GB, in 128 MB steps."""
+        try:
+            mem = (self.client.info() or {}).get("MemTotal") or 0
+        except Exception:  # noqa: BLE001
+            mem = 0
+        pool = max(256 << 20, min(2 << 30, mem // 6 if mem else 512 << 20))
+        return pool - pool % (128 << 20)
+
     def _tune_mariadb(self, c, root_password: str, log: Log) -> None:
         """Development settings that make big restores several times faster: a larger
         InnoDB buffer pool (1/6 of Docker's memory, 256 MB–2 GB) and flushing the redo
         log once a second instead of at every commit. Applied on every start, so older
         MariaDB containers get them too. A crash can lose the last second of writes,
         which is acceptable for development copies."""
-        try:
-            mem = (self.client.info() or {}).get("MemTotal") or 0
-        except Exception:  # noqa: BLE001
-            mem = 0
-        pool = max(256 << 20, min(2 << 30, mem // 6 if mem else 512 << 20))
-        pool -= pool % (128 << 20)
+        pool = self._buffer_pool_size()
         sql = (f"SET GLOBAL innodb_buffer_pool_size={pool}; "
                "SET GLOBAL innodb_flush_log_at_trx_commit=2;")
-        code, out = c.exec_run(["mariadb", "-uroot", f"-p{root_password}", "-e", sql])
+        code, out = c.exec_run(["mariadb", "-h", "127.0.0.1", "--protocol=tcp", "-uroot",
+                                f"-p{root_password}", "-e", sql])
         if code == 0:
             log(f"MariaDB tuned for development (buffer pool {pool >> 20} MB, relaxed flushing)")
         else:

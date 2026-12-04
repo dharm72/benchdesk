@@ -1185,3 +1185,15 @@ def test_restore_without_slim_is_unchanged():
     from benchdesk import backups
     sc = backups.restore_step("a.localhost", "/x/db.sql.gz", None, None, "pw", backups.RestoreOptions()).script
     assert "sqlcut" not in sc and "restore /x/db.sql.gz" in sc
+
+
+def test_restore_step_handles_partial_backups():
+    from benchdesk import backups
+    st = backups.restore_step("s.localhost", "/workspace/restore/x.sql.gz", "/workspace/restore/p.tar", None,
+                              "pw", backups.RestoreOptions(encryption_key="k"))
+    s = st.script
+    assert "Partial Backup" in s and "partial-restore" in s
+    assert "--with-public-files" in s and "--strip 2" in s
+    assert "--encryption-key" in s
+    import subprocess
+    assert subprocess.run(["bash", "-n"], input=s, text=True).returncode == 0

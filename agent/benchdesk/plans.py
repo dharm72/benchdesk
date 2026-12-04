@@ -49,7 +49,7 @@ site_state() {
   read -r dbn dbu dbp < <(python3 -c "import json;c=json.load(open('$cfg'));print(c['db_name'],c.get('db_user',c['db_name']),c['db_password'])" 2>/dev/null) || { echo broken; return; }
   dbh=$(python3 -c "import json;print(json.load(open('sites/common_site_config.json')).get('db_host','localhost'))")
   cli=$(command -v mariadb || command -v mysql)
-  out=$("$cli" -h "$dbh" -u "$dbu" -p"$dbp" -N -B -e "SELECT defvalue FROM tabDefaultValue WHERE parent='__default' AND defkey='installed_apps'" "$dbn" 2>/dev/null) || { echo broken; return; }
+  out=$("$cli" -h "$dbh" -u "$dbu" -p"$dbp" -N -B -e "SELECT defvalue FROM tabDefaultValue WHERE defkey='installed_apps' AND parent IN ('__global','__default') ORDER BY parent='__global' DESC LIMIT 1" "$dbn" 2>/dev/null) || { echo broken; return; }
   case "$out" in *'"frappe"'*) echo "ok:$out" ;; *) echo broken ;; esac
 }
 """
