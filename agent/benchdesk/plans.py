@@ -193,9 +193,21 @@ def prepare_workspace_step() -> Step:
 def init_step(frappe_version: str) -> Step:
     body = f"""\
 cd {WORKSPACE}
-if [ -d frappe-bench/apps/frappe ] && [ -d frappe-bench/env ]; then
-  echo "Bench already initialised, skipping"
-  exit 0
+# An interrupted `bench init` (laptop shut down, Cancel) can leave apps/frappe and env
+# behind without frappe installed or its web assets built. Only skip a complete bench.
+if [ -d frappe-bench/apps/frappe ] && frappe-bench/env/bin/python -c "import frappe" >/dev/null 2>&1 \
+   && grep -qx frappe frappe-bench/sites/apps.txt 2>/dev/null; then
+  if [ -d frappe-bench/sites/assets/frappe/dist ]; then
+    echo "Bench already initialised, skipping"
+    exit 0
+  fi
+  echo "Bench was set up but its web assets weren't built (interrupted?). Building them now..."
+  cd frappe-bench
+  bench build --app frappe
+  exit $?
+fi
+if [ -d frappe-bench ]; then
+  echo "Found an incomplete bench from an interrupted run; starting bench init again"
 fi
 rm -rf frappe-bench
 bench init --skip-redis-config-generation --frappe-branch {shlex.quote(frappe_version)} \\

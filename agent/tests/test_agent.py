@@ -964,3 +964,47 @@ def test_delete_does_not_recreate_missing_containers(env):
     job = wait_job(client, client.delete("/api/benches/gonec").json()["id"])
     assert job["status"] == "done"
     assert not any(c.startswith("containers:") for c in backend.calls[n:])
+
+
+def test_init_step_handles_interrupted_bench_init(tmp_path):
+    """Run the real init script against fake half-made benches; a fake `bench`
+    records what it is asked to do."""
+    import subprocess
+    script = plans.init_step("version-16").script.replace(f"source {plans.ENV_FILE}", "true") \
+                                                 .replace(f"cd {plans.WORKSPACE}", f"cd {tmp_path}")
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    (fakebin / "bench").write_text(f'#!/bin/bash\necho "$@" >> {tmp_path}/calls\n')
+    (fakebin / "bench").chmod(0o755)
+    b = tmp_path / "frappe-bench"
+
+    def run():
+        (tmp_path / "calls").unlink(missing_ok=True)
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                           env=dict(os.environ, PATH=f"{fakebin}:{os.environ['PATH']}"))
+        calls = (tmp_path / "calls").read_text().split() if (tmp_path / "calls").exists() else []
+        return r.stdout, calls
+
+    def make(frappe_importable: bool, apps_txt: bool, assets: bool):
+        import shutil
+        shutil.rmtree(b, ignore_errors=True)
+        (b / "apps" / "frappe").mkdir(parents=True)
+        (b / "env" / "bin").mkdir(parents=True)
+        py = b / "env" / "bin" / "python"
+        py.write_text("#!/bin/bash\nexit 0\n" if frappe_importable else "#!/bin/bash\nexit 1\n")
+        py.chmod(0o755)
+        (b / "sites").mkdir()
+        if apps_txt:
+            (b / "sites" / "apps.txt").write_text("frappe\n")
+        if assets:
+            (b / "sites" / "assets" / "frappe" / "dist").mkdir(parents=True)
+
+    make(True, True, True)                      # complete
+    out, calls = run()
+    assert "skipping" in out and calls == []
+    make(True, True, False)                     # shut down during asset build (the reported case)
+    out, calls = run()
+    assert "weren't built" in out and calls == ["build", "--app", "frappe"] and b.exists()
+    make(False, False, False)                   # shut down earlier: frappe not installed
+    out, calls = run()
+    assert "incomplete bench" in out and calls[0] == "init" and not b.exists()
