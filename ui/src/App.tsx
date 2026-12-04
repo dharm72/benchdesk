@@ -6,44 +6,46 @@ import BenchDetail from "./pages/BenchDetail";
 import JobPage from "./pages/JobPage";
 import JobToasts from "./components/Toasts";
 
-type Theme = "system" | "light" | "dark";
+type Theme = "light" | "dark";
 const THEME_KEY = "benchdesk.theme";
 
+/** Saved choice, else the computer's setting on first visit. */
 function readTheme(): Theme {
   try {
     const t = localStorage.getItem(THEME_KEY);
-    return t === "light" || t === "dark" ? t : "system";
+    if (t === "light" || t === "dark") return t;
   } catch {
-    return "system";
+    /* storage unavailable */
   }
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
 function applyTheme(t: Theme) {
-  if (t === "system") document.documentElement.removeAttribute("data-theme");
-  else document.documentElement.setAttribute("data-theme", t);
+  document.documentElement.setAttribute("data-theme", t);
 }
 applyTheme(readTheme());
 
-/** System / Light / Dark: remembered in this browser. */
+/** Light / Dark segmented switch with a sliding thumb; remembered in this browser. */
 function ThemeSwitch() {
   const [theme, setTheme] = useState<Theme>(readTheme);
   const pick = (t: Theme) => {
     setTheme(t);
     applyTheme(t);
     try {
-      if (t === "system") localStorage.removeItem(THEME_KEY);
-      else localStorage.setItem(THEME_KEY, t);
+      localStorage.setItem(THEME_KEY, t);
     } catch {
-      /* storage unavailable: applies until reload */
+      /* applies until reload */
     }
   };
   return (
-    <div className="theme-switch" role="group" aria-label="Theme">
-      {(["system", "light", "dark"] as Theme[]).map((t) => (
-        <button key={t} className={theme === t ? "on" : ""} aria-pressed={theme === t} onClick={() => pick(t)}>
-          {t[0].toUpperCase() + t.slice(1)}
-        </button>
-      ))}
+    <div className={`theme-switch ${theme}`} role="group" aria-label="Theme">
+      <span className="thumb" aria-hidden />
+      <button className={theme === "light" ? "on" : ""} aria-pressed={theme === "light"} onClick={() => pick("light")}>
+        Light
+      </button>
+      <button className={theme === "dark" ? "on" : ""} aria-pressed={theme === "dark"} onClick={() => pick("dark")}>
+        Dark
+      </button>
     </div>
   );
 }
@@ -111,6 +113,7 @@ export default function App() {
 
   return (
     <div className="shell">
+      <div className="ambient" aria-hidden />
       <header className="topbar">
         <a href="#/" className="brand" aria-label="BenchDesk home">
           <span className="logo" aria-hidden>
@@ -129,7 +132,9 @@ export default function App() {
         </a>
       </header>
       <HealthBanner />
-      <main className="content">{body}</main>
+      <main className="content" key={[page, ...rest].join("/")}>
+        {body}
+      </main>
       <JobToasts />
     </div>
   );
