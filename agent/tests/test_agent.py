@@ -930,3 +930,37 @@ def test_every_set_config_value_is_readable_by_frappe():
             found += 1
             ast.literal_eval(value)  # raises ValueError for `true`
     assert found >= 8
+
+
+def test_retry_after_reboot_starts_bench_container_first(env):
+    """Real report: laptop shut down during `bench init`; after restart the bench
+    container stayed stopped and Retry failed with 409 'container is not running'."""
+    client, store, backend = env
+    backend.fail_on = "bench init"
+    r = client.post("/api/benches", json={"name": "reboot", "frappe_version": "version-16"})
+    job = wait_job(client, r.json()["job"]["id"])
+    assert job["status"] == "failed" and job["error"].startswith("bench init")
+    # the computer restarts: bench container is stopped
+    backend.containers[plans.bench_container("reboot")] = "exited"
+    calls_before = len(backend.calls)
+    client.post(f"/api/jobs/{job['id']}/retry")
+    job = wait_job(client, job["id"])
+    assert job["status"] == "done", job
+    restarted = backend.calls[calls_before:]
+    assert restarted[:3] == ["network", "mariadb:11.8", "containers:reboot:8001"]
+    assert "Bench container isn't running" in store.log_path(job["id"]).read_text()
+    # when the container is running, nothing extra happens
+    n = len(backend.calls)
+    wait_job(client, client.post("/api/benches/reboot/command", json={"command": "bench version"}).json()["id"])
+    assert "containers:reboot:8001" not in backend.calls[n + 3:]  # only the plan's own infra steps
+
+
+def test_delete_does_not_recreate_missing_containers(env):
+    client, store, backend = env
+    wait_job(client, client.post("/api/benches", json={"name": "gonec", "frappe_version": "version-16",
+                                                     "sites": [{"name": "gonec", "apps": []}]}).json()["job"]["id"])
+    backend.containers.pop(plans.bench_container("gonec"))  # removed outside BenchDesk
+    n = len(backend.calls)
+    job = wait_job(client, client.delete("/api/benches/gonec").json()["id"])
+    assert job["status"] == "done"
+    assert not any(c.startswith("containers:") for c in backend.calls[n:])

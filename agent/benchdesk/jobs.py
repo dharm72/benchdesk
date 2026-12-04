@@ -351,6 +351,7 @@ class JobRunner:
         log = lambda line: self._append(job, line)  # noqa: E731
         try:
             if step["kind"] == "exec":
+                self._ensure_running(job, log)
                 bench = self.store.get_bench(job["bench"]) or {}
                 env = {"BENCHDESK_WEB_PORT": str(bench.get("web_port", "")),
                        "BENCHDESK_SOCKETIO_PORT": str(bench.get("socketio_port", ""))}
@@ -376,6 +377,27 @@ class JobRunner:
             return True, ""
         except Exception as e:  # noqa: BLE001
             return False, str(e)
+
+    def _ensure_running(self, job: dict, log) -> None:
+        """Steps that run inside the bench need its containers. After a reboot the
+        bench container is stopped, and a Retry resumes past the steps that start it,
+        so start everything again here when needed."""
+        container = plans.bench_container(job["bench"])
+        if self.backend.container_state(container) == "running":
+            return
+        if any(st.get("action") == "remove_bench" for st in job["steps"]):
+            return  # deleting: don't rebuild containers just to remove them
+        bench = self.store.get_bench(job["bench"])
+        if not bench:
+            return  # e.g. deleting a bench whose record is gone
+        from . import catalog
+
+        log("Bench container isn't running (computer restarted or Docker was closed?). Starting it...")
+        version = catalog.version_info(bench["frappe_version"])
+        self.backend.ensure_network(log)
+        self.backend.ensure_mariadb(version["mariadb"], self.store.db_root_password(), log)
+        self._action_ensure_bench_containers(job, log, bench=bench["name"])
+        log("Bench container started; continuing")
 
     # ----------------------------------------------------------------- actions
     def _action_ensure_network(self, job, log):
