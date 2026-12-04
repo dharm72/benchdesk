@@ -4,19 +4,56 @@ import { bytes } from "../lib";
 
 const DEFAULT_OPTS: RestoreOptions = { admin_password: "admin", mute_emails: true, disable_scheduler: true, migrate: true };
 
+const EXTRA_KEY = "benchdesk.slim.extraTables";
+const loadExtra = (): string => {
+  try {
+    return localStorage.getItem(EXTRA_KEY) ?? "";
+  } catch {
+    return "";
+  }
+};
+const saveExtra = (v: string) => {
+  try {
+    localStorage.setItem(EXTRA_KEY, v);
+  } catch {
+    /* storage unavailable: only this restore uses it */
+  }
+};
+/** "Sync Log, tabMy History" -> ["tabSync Log", "tabMy History"] */
+const parseExtra = (v: string): string[] =>
+  v
+    .split(/[,\n]/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .map((x) => (x.startsWith("tab") || x.startsWith("__") ? x : `tab${x}`));
+
 /** Slim copy: leave history/log tables empty while restoring (BenchDesk's sqlcut). */
 function SlimFields({ opts, setOpts, disabledReason }: { opts: RestoreOptions; setOpts: (o: RestoreOptions) => void; disabledReason?: string }) {
   const [tables, setTables] = useState<SlimTable[]>([]);
   const [open, setOpen] = useState(false);
+  const [extra, setExtra] = useState(loadExtra);
   useEffect(() => {
     api.slimTables().then((r) => setTables(r.tables)).catch(() => setTables([]));
   }, []);
+  const known = new Set(tables.map((t) => t.table));
   const chosen = opts.skip_tables ?? [];
+  const builtIn = chosen.filter((t) => known.has(t));
   const on = chosen.length > 0;
   const recommended = tables.filter((t) => t.recommended).map((t) => t.table);
-  const toggleAll = (v: boolean) => setOpts({ ...opts, skip_tables: v ? recommended : [] });
+  const merge = (base: string[], ext: string) => [...new Set([...base, ...parseExtra(ext)])];
+  // Re-apply the team's saved extra tables whenever the slim copy is on.
+  useEffect(() => {
+    if (on && extra && parseExtra(extra).some((t) => !chosen.includes(t))) setOpts({ ...opts, skip_tables: merge(builtIn, extra) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [on, tables.length]);
+  const toggleAll = (v: boolean) => setOpts({ ...opts, skip_tables: v ? merge(recommended, extra) : [] });
   const toggle = (t: string) =>
-    setOpts({ ...opts, skip_tables: chosen.includes(t) ? chosen.filter((x) => x !== t) : [...chosen, t] });
+    setOpts({ ...opts, skip_tables: merge(builtIn.includes(t) ? builtIn.filter((x) => x !== t) : [...builtIn, t], extra) });
+  const changeExtra = (v: string) => {
+    setExtra(v);
+    saveExtra(v);
+    setOpts({ ...opts, skip_tables: merge(builtIn, v) });
+  };
   return (
     <div className="slim">
       <label className="slim-main">
@@ -36,6 +73,7 @@ function SlimFields({ opts, setOpts, disabledReason }: { opts: RestoreOptions; s
             {open ? "▾" : "▸"} {chosen.length} tables left empty — choose
           </button>
           {open && (
+            <>
             <div className="slim-list">
               {tables.map((t) => (
                 <label key={t.table} title={t.why}>
@@ -47,6 +85,17 @@ function SlimFields({ opts, setOpts, disabledReason }: { opts: RestoreOptions; s
                 </label>
               ))}
             </div>
+            <label className="slim-extra">
+              <span>
+                <strong>Your apps' tables</strong>{" "}
+                <span className="muted tiny">
+                  — log or history DocTypes from your own apps, comma-separated (e.g. <code>Sync Log, API Request Log</code>).
+                  Only add tables nothing else depends on; core tables like User or DocType are refused. Remembered in this browser.
+                </span>
+              </span>
+              <input value={extra} placeholder="Sync Log, API Request Log" onChange={(e) => changeExtra(e.target.value)} />
+            </label>
+            </>
           )}
         </>
       )}

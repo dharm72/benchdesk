@@ -151,6 +151,21 @@ python3 sqlcut.py --list                                                    # wh
 ```
 
 Add `--skip Comment --skip Communication` to drop more, `--keep Version` to keep a table.
+
+**Your own apps' log tables.** Every company's apps have their own big history tables (sync
+logs, API request logs, rate history…). Find the biggest tables of your site with:
+
+```sql
+SELECT table_name, ROUND((data_length + index_length) / 1024 / 1024) AS size_mb, table_rows
+FROM information_schema.tables WHERE table_schema = DATABASE()
+ORDER BY size_mb DESC LIMIT 30;
+```
+
+Then add the ones that are only history or logs — under *choose → Your apps' tables* in
+BenchDesk (remembered in your browser), or with `--skip "Sync Log"` for `sqlcut.py`. Keep
+master data (rates, factors, settings, price lists) and anything other documents link to.
+Tables Frappe needs to run (User, DocType, Custom Field, DefaultValue, Company, Account…)
+are always refused.
 Then download `slim-database.sql.gz` and restore it in BenchDesk (leave Slim copy off — it's
 already slim).
 

@@ -290,3 +290,5 @@ input.valid { border-color: var(--green); }
 .slim-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 14px; max-height: 260px; overflow: auto; }
 .slim-list label { display: flex; gap: 6px; align-items: flex-start; font-size: 12.5px; }
 .slim-list input { margin-top: 2px; }
+.slim-extra { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.slim-extra input { width: 100%; }

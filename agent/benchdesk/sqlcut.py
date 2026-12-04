@@ -52,6 +52,23 @@ TABLES: dict[str, tuple[str, bool, str]] = {
     "tabCommunication": ("Communication", False, "Emails linked to documents (timelines, email threads)."),
 }
 
+# Tables a site can't run without (or whose emptiness corrupts it): never left empty,
+# whatever is asked. Custom apps' own log/history tables are fine to add.
+PROTECTED = frozenset({
+    "tabDocType", "tabDocField", "tabDocPerm", "tabDocType Action", "tabDocType Link", "tabDocType State",
+    "tabCustom Field", "tabProperty Setter", "tabCustom DocPerm", "tabClient Script", "tabServer Script",
+    "tabSingles", "tabDefaultValue", "tabSeries", "tabInstalled Application", "tabModule Def", "tabPatch Log",
+    "tabUser", "tabHas Role", "tabRole", "tabRole Profile", "tabUser Permission", "tabPortal Settings",
+    "tabWorkspace", "tabPage", "tabReport", "tabPrint Format", "tabWebsite Settings", "__Auth",
+    "tabCompany", "tabAccount", "tabFiscal Year", "tabCurrency", "tabItem", "tabWarehouse",
+})
+
+
+def protected(names) -> list:
+    """The given tables that must never be emptied (normalised names)."""
+    return sorted({table_name(n) for n in names} & PROTECTED)
+
+
 PRESETS = {"recommended": [t for t, (_l, rec, _w) in TABLES.items() if rec]}
 
 INSERT_RE = re.compile(rb"^(?:INSERT|REPLACE)\s+(?:IGNORE\s+)?INTO\s+`([^`]+)`")
@@ -204,6 +221,9 @@ def main(argv=None) -> int:
     skip = set() if args.no_preset else set(PRESETS["recommended"])
     skip |= {table_name(t) for t in args.skip}
     skip -= {table_name(t) for t in args.keep}
+    bad = protected(skip)
+    if bad:
+        ap.error("these tables are needed for the site to work and can't be left empty: " + ", ".join(bad))
 
     def progress(done, secs):
         print(f"  ... {_human(done)} read ({_human(done / max(secs, 0.1))}/s)", file=sys.stderr, flush=True)

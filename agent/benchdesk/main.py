@@ -544,6 +544,10 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
             if not TABLE_RE.match(t or ""):
                 raise HTTPException(422, f"Invalid table name {t!r}")
             tables.append(sqlcut.table_name(t))
+        bad = sqlcut.protected(tables)
+        if bad:
+            raise HTTPException(422, "These tables are needed for the site to work and can't be left empty: "
+                                     + ", ".join(bad))
         key = (encryption_key or "").strip() or None
         if tables and key:
             raise HTTPException(422, "A slim copy can't be made from an encrypted backup. "

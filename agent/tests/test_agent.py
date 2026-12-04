@@ -1169,6 +1169,9 @@ def test_slim_restore_api(env):
     enc = client.post(f"/api/benches/slim/sites/{site}/restore", json={
         "backup_id": "20261203_101500-a_localhost", "skip_tables": ["Version"], "encryption_key": "k"})
     assert enc.status_code == 422 and "encrypted" in enc.json()["detail"]
+    core = client.post(f"/api/benches/slim/sites/{site}/restore", json={
+        "backup_id": "20261203_101500-a_localhost", "skip_tables": ["Version", "User"]})
+    assert core.status_code == 422 and "tabUser" in core.json()["detail"]
     up = client.post("/api/benches/slim/restore-upload",
                      files={"database": ("p-database.sql.gz", b"x", "application/gzip")},
                      data={"site": "prodslim", "new_site": "true", "skip_tables": '["Version", "Error Log"]'})
@@ -1197,3 +1200,12 @@ def test_restore_step_handles_partial_backups():
     assert "--encryption-key" in s
     import subprocess
     assert subprocess.run(["bash", "-n"], input=s, text=True).returncode == 0
+
+
+def test_slim_copy_refuses_core_tables_and_accepts_custom_ones():
+    from benchdesk import sqlcut
+    assert sqlcut.protected(["User", "tabVersion", "tabDefaultValue"]) == ["tabDefaultValue", "tabUser"]
+    assert sqlcut.protected(["Sync Log", "tabAPI Request Log"]) == []
+    import pytest as _pt
+    with _pt.raises(SystemExit):
+        sqlcut.main(["a.sql.gz", "b.sql.gz", "--skip", "DocType"])
