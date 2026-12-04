@@ -19,7 +19,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, backups, catalog, plans, security, site_settings, stats, validation
+from . import __version__, backups, catalog, plans, security, site_settings, sqlcut, stats, validation
 from .jobs import JobRunner
 from .store import Store
 
@@ -83,6 +83,7 @@ class RestoreRequest(BaseModel):
     disable_scheduler: bool = True
     migrate: bool = True
     encryption_key: str | None = None
+    skip_tables: list[str] = Field(default_factory=list)
 
 
 class OpenSite(BaseModel):
@@ -270,6 +271,12 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
                 jobs.append(submit(b["name"], f"Stop {b['name']}", plans.stop_plan(b)))
         stats_cache["data"] = None
         return {"jobs": jobs}
+
+    @app.get("/api/slim-tables")
+    def slim_tables():
+        """Tables a slim copy can leave empty, with why that's safe for development."""
+        return {"tables": [{"table": t, "label": label, "recommended": rec, "why": why}
+                           for t, (label, rec, why) in sqlcut.TABLES.items()]}
 
     @app.get("/api/preflight")
     def preflight(frappe_version: str | None = None):
@@ -525,14 +532,25 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         return StreamingResponse(gen, media_type="application/octet-stream", headers={
             "Content-Disposition": f'attachment; filename="{filename}"', "Content-Length": str(size)})
 
-    def restore_opts(admin_password, mute_emails, disable_scheduler, migrate, encryption_key):
+    TABLE_RE = re.compile(r"^[A-Za-z0-9_][\w .-]{0,62}$")
+
+    def restore_opts(admin_password, mute_emails, disable_scheduler, migrate, encryption_key, skip_tables=()):
         if admin_password is not None and admin_password != "":
             problem = validation.admin_password_problem(admin_password)
             if problem:
                 raise HTTPException(422, problem)
+        tables = []
+        for t in skip_tables or ():
+            if not TABLE_RE.match(t or ""):
+                raise HTTPException(422, f"Invalid table name {t!r}")
+            tables.append(sqlcut.table_name(t))
+        key = (encryption_key or "").strip() or None
+        if tables and key:
+            raise HTTPException(422, "A slim copy can't be made from an encrypted backup. "
+                                     "Untick 'slim copy', or use a backup that isn't encrypted.")
         return backups.RestoreOptions(admin_password=admin_password or None, mute_emails=mute_emails,
                                       disable_scheduler=disable_scheduler, migrate=migrate,
-                                      encryption_key=(encryption_key or "").strip() or None)
+                                      encryption_key=key, skip_tables=tuple(dict.fromkeys(tables)))
 
     @app.post("/api/benches/{name}/sites/{site}/restore")
     def restore_backup(name: str, site: str, req: RestoreRequest):
@@ -542,7 +560,9 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         if match is None:
             raise HTTPException(404, "Backup not found")
         opts = restore_opts(req.admin_password, req.mute_emails, req.disable_scheduler, req.migrate,
-                            req.encryption_key)
+                            req.encryption_key, req.skip_tables)
+        if opts.skip_tables and match.get("encrypted"):
+            raise HTTPException(422, "This backup is encrypted, so a slim copy can't be made from it.")
         pw = store.db_root_password()
         return submit(name, f"Restore {site} from {req.backup_id[:15]}",
                       backups.restore_existing_plan(bench, site, match, pw, opts, req.with_files),
@@ -561,6 +581,7 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         disable_scheduler: bool = Form(True),
         migrate: bool = Form(True),
         encryption_key: str = Form(""),
+        skip_tables: str = Form(""),
     ):
         """Upload a backup (e.g. downloaded from Frappe Cloud) and restore it into a new
         or existing site of this bench."""
@@ -580,7 +601,12 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         for f, label in ((public_files, "Public files"), (private_files, "Private files")):
             if f is not None and f.filename and not f.filename.endswith((".tar", ".tgz", ".tar.gz")):
                 raise HTTPException(422, f"{label} must be a .tar or .tgz backup")
-        opts = restore_opts(admin_password, mute_emails, disable_scheduler, migrate, encryption_key)
+        try:
+            tables = json.loads(skip_tables) if skip_tables.strip() else []
+            assert isinstance(tables, list)
+        except (ValueError, AssertionError) as e:
+            raise HTTPException(422, "skip_tables must be a JSON list of table names") from e
+        opts = restore_opts(admin_password, mute_emails, disable_scheduler, migrate, encryption_key, tables)
         require_running(bench)
 
         upload_id = _uuid.uuid4().hex[:12]
@@ -665,6 +691,12 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         if job is None:
             raise HTTPException(404, "No such job")
         return public_job(job)
+
+    @app.get("/api/jobs/{job_id}/log")
+    def job_log(job_id: str, tail: int | None = None):
+        if store.get_job(job_id) is None:
+            raise HTTPException(404, "No such job")
+        return {"lines": runner.read_log(job_id, tail=tail if tail and tail > 0 else None)}
 
     @app.post("/api/jobs/{job_id}/retry")
     def retry(job_id: str):

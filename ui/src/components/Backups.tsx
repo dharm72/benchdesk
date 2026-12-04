@@ -1,8 +1,58 @@
 import { useEffect, useState } from "react";
-import { api, restoreUpload, type Bench, type BackupSet, type Job, type RestoreOptions } from "../api";
+import { api, restoreUpload, type Bench, type BackupSet, type Job, type RestoreOptions, type SlimTable } from "../api";
 import { bytes } from "../lib";
 
 const DEFAULT_OPTS: RestoreOptions = { admin_password: "admin", mute_emails: true, disable_scheduler: true, migrate: true };
+
+/** Slim copy: leave history/log tables empty while restoring (BenchDesk's sqlcut). */
+function SlimFields({ opts, setOpts, disabledReason }: { opts: RestoreOptions; setOpts: (o: RestoreOptions) => void; disabledReason?: string }) {
+  const [tables, setTables] = useState<SlimTable[]>([]);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    api.slimTables().then((r) => setTables(r.tables)).catch(() => setTables([]));
+  }, []);
+  const chosen = opts.skip_tables ?? [];
+  const on = chosen.length > 0;
+  const recommended = tables.filter((t) => t.recommended).map((t) => t.table);
+  const toggleAll = (v: boolean) => setOpts({ ...opts, skip_tables: v ? recommended : [] });
+  const toggle = (t: string) =>
+    setOpts({ ...opts, skip_tables: chosen.includes(t) ? chosen.filter((x) => x !== t) : [...chosen, t] });
+  return (
+    <div className="slim">
+      <label className="slim-main">
+        <input type="checkbox" checked={on} disabled={!!disabledReason || !tables.length} onChange={(e) => toggleAll(e.target.checked)} />
+        <span>
+          <strong>Slim copy</strong> <span className="pill green tiny">faster</span>{" "}
+          <span className="muted small">
+            — leave history and log tables (Version, Deleted Document, Error Log…) empty. Often half the database or more; every
+            table still exists, so nothing breaks.
+          </span>
+          {disabledReason && <div className="err small">{disabledReason}</div>}
+        </span>
+      </label>
+      {on && (
+        <>
+          <button type="button" className="linkish small" onClick={() => setOpen(!open)}>
+            {open ? "▾" : "▸"} {chosen.length} tables left empty — choose
+          </button>
+          {open && (
+            <div className="slim-list">
+              {tables.map((t) => (
+                <label key={t.table} title={t.why}>
+                  <input type="checkbox" checked={chosen.includes(t.table)} onChange={() => toggle(t.table)} />
+                  <span>
+                    {t.label} {!t.recommended && <span className="muted tiny">(optional)</span>}
+                    <div className="muted tiny">{t.why}</div>
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 
 /** The "make this copy safe for development" switches, shared by both restore flows. */
 function OptionsFields({ opts, setOpts, showKey }: { opts: RestoreOptions; setOpts: (o: RestoreOptions) => void; showKey?: boolean }) {
@@ -183,6 +233,7 @@ function RestoreExistingDialog({
             uploaded files
           </label>
         )}
+        <SlimFields opts={opts} setOpts={setOpts} disabledReason={backup.encrypted ? "Encrypted backups can't be slimmed." : undefined} />
         <OptionsFields opts={opts} setOpts={setOpts} showKey={backup.encrypted} />
         <label className="small row warn-confirm">
           <input type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} />
@@ -212,6 +263,17 @@ export function RestoreUpload({ bench, running, onStarted }: { bench: Bench; run
   const [priv, setPriv] = useState<File | null>(null);
   const [opts, setOpts] = useState<RestoreOptions>(DEFAULT_OPTS);
   const [progress, setProgress] = useState<number | null>(null);
+  // Production copies: slim by default
+  useEffect(() => {
+    api
+      .slimTables()
+      .then((r) => setOpts((o) => ({ ...o, skip_tables: r.tables.filter((t) => t.recommended).map((t) => t.table) })))
+      .catch(() => {});
+  }, []);
+  const encrypted = !!(opts.encryption_key ?? "").trim();
+  useEffect(() => {
+    if (encrypted && (opts.skip_tables ?? []).length) setOpts((o) => ({ ...o, skip_tables: [] }));
+  }, [encrypted]); // eslint-disable-line react-hooks/exhaustive-deps
   const [error, setError] = useState("");
   const [nameError, setNameError] = useState<string | null>(null);
 
@@ -289,7 +351,11 @@ export function RestoreUpload({ bench, running, onStarted }: { bench: Bench; run
           <small className="muted">{priv ? `${priv.name} · ${bytes(priv.size)}` : "…-private-files.tar (optional)"}</small>
         </label>
       </div>
+      <SlimFields opts={opts} setOpts={setOpts} disabledReason={encrypted ? "Encrypted backups can't be slimmed." : undefined} />
       <OptionsFields opts={opts} setOpts={setOpts} showKey />
+      <p className="muted tiny">
+        Backup is 50+ GB? Make the slim copy on the server before downloading — see “Huge backups” in the README.
+      </p>
       {error && <div className="banner error small">{error}</div>}
       {progress !== null && (
         <div className="upload-progress">

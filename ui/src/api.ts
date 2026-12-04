@@ -95,7 +95,10 @@ export type RestoreOptions = {
   disable_scheduler: boolean;
   migrate: boolean;
   encryption_key?: string;
+  skip_tables?: string[];
 };
+
+export type SlimTable = { table: string; label: string; recommended: boolean; why: string };
 
 export type AppSpec = { name: string; repo?: string; branch?: string; private?: boolean; requires?: string[] };
 
@@ -162,6 +165,7 @@ export const api = {
     request<{ url: string; auto_login: boolean; note: string | null }>("POST", `/api/benches/${name}/sites/${site}/open`, { to }),
   setAdminPassword: (name: string, site: string, password: string) =>
     request<{ ok: boolean }>("POST", `/api/benches/${name}/sites/${site}/admin-password`, { password }),
+  slimTables: () => request<{ tables: SlimTable[] }>("GET", "/api/slim-tables"),
   backups: (name: string, site: string) => request<{ backups: BackupSet[]; dir: string }>("GET", `/api/benches/${name}/sites/${site}/backups`),
   backupUrl: (name: string, site: string, file: string) => `/api/benches/${name}/sites/${site}/backups/${encodeURIComponent(file)}`,
   restoreBackup: (name: string, site: string, backup_id: string, with_files: boolean, opts: RestoreOptions) =>
@@ -211,6 +215,7 @@ export function restoreUpload(
   fd.append("disable_scheduler", String(opts.disable_scheduler));
   fd.append("migrate", String(opts.migrate));
   fd.append("encryption_key", opts.encryption_key ?? "");
+  fd.append("skip_tables", JSON.stringify(opts.skip_tables ?? []));
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `/api/benches/${bench}/restore-upload`);

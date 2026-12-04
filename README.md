@@ -120,6 +120,43 @@ Later benches reuse those downloads.
   Apps in the backup that this bench doesn't have are removed from the copy so it still loads.
 * Encrypted backups: give the source site's encryption key.
 
+## Huge backups (tens of GB)
+
+In most production databases, half or more of the size is history and logs —
+`tabVersion` alone is often the biggest table. A **slim copy** leaves those tables empty
+(their structure is kept, so nothing breaks) and is much faster to download and restore.
+
+**In BenchDesk:** *Restore from a backup file* has **Slim copy** on by default; pick the tables
+under "choose". Restoring your own backups: tick it in the Restore dialog.
+
+**Better for very big sites: make the small file on the server, before downloading.**
+
+*Option A — have Frappe leave the tables out of the backup (fastest, nothing to install):*
+
+```bash
+bench --site yoursite backup --exclude "Version,Deleted Document,Error Log,Notification Log,Data Import Log,Email Queue,Access Log,Activity Log,Route History,Scheduled Job Log"
+```
+
+Restore it with BenchDesk with **Migrate** ticked (the default): migrate creates the left-out
+tables again, empty. (BenchDesk's CI checks this on v15 and v16.)
+
+*Option B — slim an existing full backup with `sqlcut.py`* (one file, Python 3.8+, no packages;
+streams the backup, needs very little memory):
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/dharm72/benchdesk/main/agent/benchdesk/sqlcut.py
+python3 sqlcut.py --analyze  20261204_020000-yoursite-database.sql.gz      # sizes per table
+python3 sqlcut.py 20261204_020000-yoursite-database.sql.gz slim-database.sql.gz
+python3 sqlcut.py --list                                                    # what is dropped
+```
+
+Add `--skip Comment --skip Communication` to drop more, `--keep Version` to keep a table.
+Then download `slim-database.sql.gz` and restore it in BenchDesk (leave Slim copy off — it's
+already slim).
+
+BenchDesk also runs its MariaDB with development settings (bigger buffer pool, relaxed log
+flushing), which makes large restores several times faster.
+
 ## Faster setup
 
 New benches share one Docker volume, `benchdesk-cache`, for pip / uv / yarn / npm downloads and

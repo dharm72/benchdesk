@@ -1008,3 +1008,180 @@ def test_init_step_handles_interrupted_bench_init(tmp_path):
     make(False, False, False)                   # shut down earlier: frappe not installed
     out, calls = run()
     assert "incomplete bench" in out and calls[0] == "init" and not b.exists()
+
+
+# --------------------------------------------------------------------------- sqlcut
+
+DUMP = b"""-- MariaDB dump 10.19  Distrib 10.11.6-MariaDB
+/*!40101 SET NAMES utf8mb4 */;
+/*!40014 SET @OLD_UNIQUE_CHECKS=@@UNIQUE_CHECKS, UNIQUE_CHECKS=0 */;
+
+--
+-- Table structure for table `tabVersion`
+--
+
+DROP TABLE IF EXISTS `tabVersion`;
+CREATE TABLE `tabVersion` (
+  `name` varchar(140) NOT NULL,
+  `data` longtext DEFAULT NULL,
+  PRIMARY KEY (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+LOCK TABLES `tabVersion` WRITE;
+/*!40000 ALTER TABLE `tabVersion` DISABLE KEYS */;
+INSERT INTO `tabVersion` VALUES ('v1','{\\"changed\\": [[\\"status\\", \\"Draft\\", \\"Submitted\\"]]}'),('v2','x;y'),('v3','INSERT INTO `tabItem` VALUES (1);');
+INSERT INTO `tabVersion` VALUES ('v4','line one
+line two;'),('v5','z');
+/*!40000 ALTER TABLE `tabVersion` ENABLE KEYS */;
+UNLOCK TABLES;
+
+DROP TABLE IF EXISTS `tabItem`;
+CREATE TABLE `tabItem` (
+  `name` varchar(140) NOT NULL,
+  `description` text,
+  PRIMARY KEY (`name`)
+) ENGINE=InnoDB;
+LOCK TABLES `tabItem` WRITE;
+INSERT INTO `tabItem` VALUES ('ITEM-1','mentions INSERT INTO `tabVersion` VALUES (1);'),('ITEM-2','b');
+INSERT INTO `tabItem` (`name`, `description`) VALUES ('ITEM-3','c');
+UNLOCK TABLES;
+
+DROP TABLE IF EXISTS `__global_search`;
+CREATE TABLE `__global_search` (`doctype` varchar(100), `content` text) ENGINE=InnoDB;
+INSERT INTO `__global_search` VALUES ('Item','gold ring');
+DROP TABLE IF EXISTS `tabComment`;
+CREATE TABLE `tabComment` (`name` varchar(140)) ENGINE=InnoDB;
+INSERT INTO `tabComment` VALUES ('c1');
+"""
+
+
+def _write_gz(path, data):
+    import gzip as _gz
+    with _gz.open(path, "wb") as f:
+        f.write(data)
+
+
+def test_sqlcut_drops_rows_keeps_structure(tmp_path):
+    import gzip as _gz
+    from benchdesk import sqlcut
+    src, dst = tmp_path / "in.sql.gz", tmp_path / "out.sql.gz"
+    _write_gz(src, DUMP)
+    res = sqlcut.cut(str(src), str(dst), set(sqlcut.PRESETS["recommended"]))
+    out = _gz.open(dst).read()
+    assert b"CREATE TABLE `tabVersion`" in out and b"CREATE TABLE `__global_search`" in out  # structure kept
+    lines = out.splitlines()
+    assert not any(ln.startswith(b"INSERT INTO `tabVersion`") for ln in lines)          # all rows dropped
+    assert b"('v5','z')" not in out and b"line two" not in out                          # incl. multi-line statement
+    assert not any(ln.startswith(b"INSERT INTO `__global_search`") for ln in lines)
+    assert b"('ITEM-1','mentions INSERT INTO `tabVersion` VALUES (1);')" in out           # text inside values untouched
+    assert b"INSERT INTO `tabItem` (`name`, `description`) VALUES ('ITEM-3','c');" in out
+    assert b"INSERT INTO `tabComment` VALUES ('c1');" in out                              # optional table kept by default
+    assert b"UNLOCK TABLES;" in out and b"ENABLE KEYS" in out
+    assert res["tables"]["tabVersion"]["rows"] == 5 and res["tables"]["tabVersion"]["skipped"]
+    assert res["tables"]["tabItem"]["rows"] == 3 and not res["tables"]["tabItem"]["skipped"]
+    assert set(res["skipped"]) == {"tabVersion", "__global_search"}
+    assert "tabError Log" in res["not_in_backup"]
+    # the output is exactly the input minus the dropped INSERT lines
+    dropped = [ln for ln in DUMP.splitlines(keepends=True)
+               if ln.startswith((b"INSERT INTO `tabVersion`", b"line two", b"INSERT INTO `__global_search`"))]
+    assert len(out) == len(DUMP) - sum(map(len, dropped))
+
+
+def test_sqlcut_cli_plain_sql_skip_keep_and_analyze(tmp_path, capsys):
+    from benchdesk import sqlcut
+    src, dst = tmp_path / "in.sql", tmp_path / "out.sql"
+    src.write_bytes(DUMP)
+    assert sqlcut.main([str(src), str(dst), "--skip", "Comment", "--keep", "Version", "--json"]) == 0
+    out = dst.read_bytes().splitlines()
+    assert not any(ln.startswith(b"INSERT INTO `tabComment`") for ln in out)
+    assert any(ln.startswith(b"INSERT INTO `tabVersion`") for ln in out)
+    printed = capsys.readouterr().out
+    assert "SQLCUT_SUMMARY" in printed and "dropped" in printed
+    assert sqlcut.main([str(src), "--analyze"]) == 0
+    assert "tabVersion" in capsys.readouterr().out
+    assert sqlcut.table_name("Deleted Document") == "tabDeleted Document"
+    assert sqlcut.table_name("__global_search") == "__global_search"
+
+
+def test_sqlcut_speed_on_large_dump(tmp_path):
+    """~60 MB of SQL: must stream at well over 50 MB/s here (100 GB in well under an hour)."""
+    import gzip as _gz
+    from benchdesk import sqlcut
+    src = tmp_path / "big.sql.gz"
+    row = b"('" + b"x" * 200 + b"')"
+    version_line = b"INSERT INTO `tabVersion` VALUES " + b",".join([row] * 4000) + b";\n"
+    item_line = b"INSERT INTO `tabItem` VALUES " + b",".join([row] * 4000) + b";\n"
+    with _gz.open(src, "wb", compresslevel=1) as f:
+        f.write(b"CREATE TABLE `tabVersion` (`a` text);\nCREATE TABLE `tabItem` (`a` text);\n")
+        for _ in range(35):
+            f.write(version_line)
+            f.write(item_line)
+    t = time.time()
+    res = sqlcut.cut(str(src), str(tmp_path / "out.sql.gz"), {"tabVersion"})
+    rate = res["bytes_in"] / (time.time() - t) / 1e6
+    assert res["bytes_out"] < res["bytes_in"] / 1.9
+    assert rate > 50, f"{rate:.0f} MB/s"
+
+
+def test_restore_script_really_slims_then_restores(tmp_path):
+    """Run the generated restore step: real bash, real python3 + sqlcut, fake `bench`."""
+    import gzip as _gz
+    import subprocess
+    from benchdesk import backups
+    ws = tmp_path / "ws"
+    (ws / "frappe-bench").mkdir(parents=True)
+    src = tmp_path / "db.sql.gz"
+    _write_gz(src, DUMP)
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    # fake bench: remember the args and copy the file it is asked to restore
+    (fakebin / "bench").write_text(
+        f'#!/bin/bash\necho "$@" > {tmp_path}/args\ncp "$4" {tmp_path}/restored.sql.gz\n')
+    (fakebin / "bench").chmod(0o755)
+    opts = backups.RestoreOptions(skip_tables=("tabVersion", "__global_search"))
+    script = backups.restore_step("a.localhost", str(src), None, None, "pw", opts).script
+    script = script.replace(f"source {plans.ENV_FILE}", "true").replace("/workspace", str(ws))
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                       env=dict(os.environ, PATH=f"{fakebin}:{os.environ['PATH']}", HOME=str(tmp_path)))
+    assert r.returncode == 0, r.stdout + r.stderr
+    args = (tmp_path / "args").read_text().split()
+    assert args[:3] == ["--site", "a.localhost", "restore"] and "slim-" in args[3]
+    restored = _gz.open(tmp_path / "restored.sql.gz").read().splitlines()
+    assert not any(ln.startswith(b"INSERT INTO `tabVersion`") for ln in restored)
+    assert any(ln.startswith(b"INSERT INTO `tabItem`") for ln in restored)
+    assert not list((ws / "restore").glob("slim-*")), "slim copy must be removed afterwards"
+
+
+def test_slim_restore_api(env):
+    client, store, backend = env
+    site = _bench_with_site(client, "slim", "a")
+    tables = client.get("/api/slim-tables").json()["tables"]
+    rec = [t["table"] for t in tables if t["recommended"]]
+    assert "tabVersion" in rec and "tabComment" not in rec
+    job = client.post(f"/api/benches/slim/sites/{site}/restore", json={
+        "backup_id": "20261203_101500-a_localhost", "skip_tables": ["Version", "tabDeleted Document"]}).json()
+    assert wait_job(client, job["id"])["status"] == "done"
+    script = next(s[2] for s in backend.scripts if " restore " in s[2])
+    assert "--skip tabVersion" in script and "--skip 'tabDeleted Document'" in script and "sqlcut.py" in script
+    bad = client.post(f"/api/benches/slim/sites/{site}/restore", json={
+        "backup_id": "20261203_101500-a_localhost", "skip_tables": ["x; rm -rf /"]})
+    assert bad.status_code == 422
+    enc = client.post(f"/api/benches/slim/sites/{site}/restore", json={
+        "backup_id": "20261203_101500-a_localhost", "skip_tables": ["Version"], "encryption_key": "k"})
+    assert enc.status_code == 422 and "encrypted" in enc.json()["detail"]
+    up = client.post("/api/benches/slim/restore-upload",
+                     files={"database": ("p-database.sql.gz", b"x", "application/gzip")},
+                     data={"site": "prodslim", "new_site": "true", "skip_tables": '["Version", "Error Log"]'})
+    assert up.status_code == 200, up.text
+    assert wait_job(client, up.json()["id"])["status"] == "done"
+    script = [s[2] for s in backend.scripts if " restore " in s[2]][-1]
+    assert "--skip 'tabError Log'" in script
+    assert client.post("/api/benches/slim/restore-upload",
+                       files={"database": ("p-database.sql.gz", b"x", "application/gzip")},
+                       data={"site": "prodslim2", "new_site": "true", "skip_tables": "not json"}).status_code == 422
+
+
+def test_restore_without_slim_is_unchanged():
+    from benchdesk import backups
+    sc = backups.restore_step("a.localhost", "/x/db.sql.gz", None, None, "pw", backups.RestoreOptions()).script
+    assert "sqlcut" not in sc and "restore /x/db.sql.gz" in sc

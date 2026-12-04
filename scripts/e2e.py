@@ -136,6 +136,49 @@ def main() -> int:
     st = agent.call("POST", f"/api/benches/{name}/sites/{site}/settings", {"key": "scheduler", "value": False})
     check(st["values"].get("scheduler") is False, "scheduler off")
 
+    print("== faster MariaDB settings")
+    create_log = "\n".join(agent.call("GET", f"/api/jobs/{res['job']['id']}/log")["lines"])
+    check(args.demo or "MariaDB tuned for development" in create_log, "MariaDB speed settings applied")
+
+    print("== backup, then restore it as a slim copy")
+    job = agent.wait_job(agent.call("POST", f"/api/benches/{name}/sites/{site}/backup")["id"], 900)
+    check(job["status"] == "done", "backup taken")
+    sets = agent.call("GET", f"/api/benches/{name}/sites/{site}/backups")["backups"]
+    check(bool(sets) and "database" in sets[0]["files"], f"backup listed ({len(sets)})")
+    if sets:
+        recommended = [t["table"] for t in agent.call("GET", "/api/slim-tables")["tables"] if t["recommended"]]
+        job = agent.wait_job(agent.call("POST", f"/api/benches/{name}/sites/{site}/restore", {
+            "backup_id": sets[0]["id"], "skip_tables": recommended, "admin_password": "admin"})["id"], 1800)
+        log = "\n".join(agent.call("GET", f"/api/jobs/{job['id']}/log")["lines"])
+        check(job["status"] == "done", f"slim restore finished: {job['status']} {job.get('error') or ''}")
+        check(args.demo or "Dropped rows of" in log, "slim copy made (sqlcut report in log)")
+        if not args.demo:
+            status = 0
+            for _ in range(24):
+                status = http_status(f"http://127.0.0.1:{port}/api/method/ping", host=site)
+                if status == 200:
+                    break
+                time.sleep(5)
+            check(status == 200, f"site answers after slim restore -> {status}")
+        if job["status"] != "done":
+            print("\n".join(log.splitlines()[-60:]))
+
+    print("== server-side --exclude backup restores (migrate recreates the left-out tables)")
+    job = agent.wait_job(agent.call("POST", f"/api/benches/{name}/command", {
+        "command": f'bench --site {site} backup --exclude "Version,Error Log"'})["id"], 900)
+    check(job["status"] == "done", "backup with --exclude taken")
+    sets = agent.call("GET", f"/api/benches/{name}/sites/{site}/backups")["backups"]
+    if sets:
+        job = agent.wait_job(agent.call("POST", f"/api/benches/{name}/sites/{site}/restore", {
+            "backup_id": sets[0]["id"], "with_files": False, "migrate": True})["id"], 1800)
+        check(job["status"] == "done", f"restore of --exclude backup: {job['status']} {job.get('error') or ''}")
+        job = agent.wait_job(agent.call("POST", f"/api/benches/{name}/command", {
+            "command": f"bench --site {site} execute frappe.db.table_exists --args \"['Version']\""})["id"], 300)
+        log = "\n".join(agent.call("GET", f"/api/jobs/{job['id']}/log", None)["lines"][-15:])
+        check(args.demo or "True" in log, "tabVersion exists again after migrate")
+        if not args.demo and "True" not in log:
+            print(log)
+
     print("== open site")
     op = agent.call("POST", f"/api/benches/{name}/sites/{site}/open", {"to": "/app"})
     check(op["auto_login"], f"auto-login session created ({op.get('note') or 'ok'})")

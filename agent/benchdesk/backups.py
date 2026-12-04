@@ -90,19 +90,45 @@ class RestoreOptions:
     disable_scheduler: bool = True
     migrate: bool = True
     encryption_key: str | None = None
+    skip_tables: tuple = ()             # slim copy: leave these tables empty (sqlcut)
+
+
+SQLCUT_PATH = f"{plans.TOOLS}/sqlcut.py"
+
+
+def _sqlcut_install() -> str:
+    """Write sqlcut.py (stdlib-only) into the bench so it runs next to the backup."""
+    from pathlib import Path
+
+    source = (Path(__file__).with_name("sqlcut.py")).read_text()
+    assert "\nBENCHDESK_SQLCUT\n" not in source
+    return f"mkdir -p {plans.TOOLS}\ncat > {SQLCUT_PATH} <<'BENCHDESK_SQLCUT'\n{source}\nBENCHDESK_SQLCUT\n"
 
 
 def restore_step(site: str, db_file: str, public: str | None, private: str | None,
                  db_root_password: str, opts: RestoreOptions) -> plans.Step:
     q = shlex.quote
-    cmd = (f"bench --site {q(site)} restore {q(db_file)} --db-root-password {q(db_root_password)} --force")
+    slim = ""
+    source = db_file
+    if opts.skip_tables:
+        # Stream the backup once, leaving the chosen tables empty, and restore the copy.
+        source = f"{RESTORE_DIR}/slim-$$.sql.gz"
+        skips = " ".join(f"--skip {q(t)}" for t in opts.skip_tables)
+        slim = (_sqlcut_install()
+                + f"mkdir -p {RESTORE_DIR}\n"
+                + f'SLIM="{source}"\ntrap \'rm -f "$SLIM"\' EXIT\n'
+                + f'echo "Making a slim copy (leaving {len(opts.skip_tables)} history/log tables empty)..."\n'
+                + f'python3 {SQLCUT_PATH} {q(db_file)} "$SLIM" --no-preset {skips}\n')
+        source = '"$SLIM"'
+    cmd = (f"bench --site {q(site)} restore {source if opts.skip_tables else q(db_file)} "
+           f"--db-root-password {q(db_root_password)} --force")
     if public:
         cmd += f" --with-public-files {q(public)}"
     if private:
         cmd += f" --with-private-files {q(private)}"
     if opts.encryption_key:
         cmd += f" --encryption-key {q(opts.encryption_key)}"
-    body = (plans.DB_CLIENT_CONF
+    body = (plans.DB_CLIENT_CONF + slim
             + f'echo "Restoring {site} from $(basename {q(db_file)}) — large databases take a while"\n'
             + cmd + "\n")
     return plans._exec(f"Restore database{' and files' if public or private else ''} into {site}", body)

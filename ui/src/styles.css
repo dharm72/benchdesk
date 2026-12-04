@@ -282,3 +282,11 @@ input.valid { border-color: var(--green); }
 .file-pick input[type="file"] { font-size: 12px; padding: 0; border: none; background: none; }
 .upload-progress { display: flex; flex-direction: column; gap: 5px; }
 .table.small td, .table.small th { padding: 7px 10px; }
+
+/* ---------- slim copy ---------- */
+.slim { border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.slim-main { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
+.slim-main input { margin-top: 3px; }
+.slim-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 14px; max-height: 260px; overflow: auto; }
+.slim-list label { display: flex; gap: 6px; align-items: flex-start; font-size: 12.5px; }
+.slim-list input { margin-top: 2px; }
