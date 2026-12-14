@@ -83,5 +83,46 @@ at the bottom of the BenchDesk page.
   a wrong branch) and press **Retry**. It continues from the failed step.
 * **Slow or out of memory**: stop benches you aren't using (**Stop all** on the
   dashboard), or give Docker more memory.
+* **"Open in VS Code" says the container "no longer exists"**: see below.
+
+### "Open in VS Code": "Cannot attach to the container … it no longer exists"
+
+The bench is fine; VS Code's **Dev Containers** extension is looking for it in the wrong
+Docker. This happens on Windows computers that have their own Linux in WSL (Kali, Ubuntu…)
+set as the default: the extension runs Docker inside that Linux, which isn't connected to
+Docker Desktop and so doesn't have the bench. In the **Output → Dev Containers** log you'll
+see it run `wsl -l -v` and then read that Linux's `/etc/os-release`.
+
+**Fix:** tell the extension exactly which Docker to use.
+
+1. In PowerShell, find Docker and check the bench is running:
+
+   ```powershell
+   (Get-Command docker).Source
+   docker ps --filter name=benchdesk
+   ```
+
+   The first line prints where `docker.exe` is, for example
+   `C:\Program Files\Docker\Docker\resources\bin\docker.exe`.
+2. In VS Code: **Ctrl+Shift+P → Preferences: Open User Settings (JSON)**, and add inside
+   the `{ }`, using your path from step 1 with every `\` doubled:
+
+   ```json
+   "dev.containers.executeInWSL": false,
+   "dev.containers.dockerPath": "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe",
+   ```
+
+3. Close every VS Code window, then click **Open in VS Code** again.
+
+**Or** connect that Linux to Docker Desktop: **Docker Desktop → Settings → Resources → WSL
+integration**, turn on your distro (e.g. *kali-linux*), **Apply & restart**. Then the
+extension finds the bench from inside it too.
+
+**While you fix it:** in VS Code open **Remote Explorer → Dev Containers**, right-click
+`benchdesk-<bench>`, choose **Attach in Current Window**, then open the folder
+`/workspace/frappe-bench`.
+
+Still failing? Send the full **Output → Dev Containers** log and the output of
+`docker context ls`: a Docker context pointing at another engine has the same effect.
 
 More in the [README's troubleshooting](../README.md#troubleshooting).
