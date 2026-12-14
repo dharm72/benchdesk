@@ -103,6 +103,25 @@ function HealthBanner() {
   );
 }
 
+/** The running agent's version, so a bug report can say what it was. */
+function Footer() {
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    api
+      .health()
+      .then((h) => setVersion(h.agent))
+      .catch(() => undefined);
+  }, []);
+  return (
+    <footer className="footer muted small">
+      BenchDesk{version && ` ${version}`} ·{" "}
+      <a href="https://github.com/dharm72/benchdesk" target="_blank" rel="noreferrer">
+        GitHub
+      </a>
+    </footer>
+  );
+}
+
 export default function App() {
   const [page, ...rest] = useHashRoute();
   let body;
@@ -135,6 +154,7 @@ export default function App() {
       <main className="content" key={[page, ...rest].join("/")}>
         {body}
       </main>
+      <Footer />
       <JobToasts />
     </div>
   );

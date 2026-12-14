@@ -91,6 +91,8 @@ p { margin: 0; }
 .logo i:nth-child(1) { height: 9px; } .logo i:nth-child(2) { height: 14px; } .logo i:nth-child(3) { height: 11px; }
 .logo i:nth-child(4) { height: 16px; } .logo i:nth-child(5) { height: 7px; background: var(--accent); }
 .content { max-width: 1080px; margin: 0 auto; padding: 36px 28px 60px; }
+.footer { max-width: 1080px; margin: 0 auto; padding: 0 28px 28px; }
+.footer a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .page-head { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 28px; }
 .page-head .meter { margin-top: 12px; max-width: 360px; }
 .crumb { color: var(--muted); display: inline-block; margin-bottom: 6px; }
