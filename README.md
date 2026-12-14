@@ -30,6 +30,9 @@ Works on **Windows, macOS and Linux**. The only thing you install is Docker.
 
 3. Your browser opens **<http://localhost:8800>**. Click **+ New bench**.
 
+**Setting it up for a team?** See [docs/team-setup.md](docs/team-setup.md): a message to
+send your developers, how to pass a site along, private apps, and staying on one version.
+
 A bench with Frappe alone or Frappe + ERPNext starts from a **ready-made bench** and takes a few
 minutes (plus a one-time download of a few GB). Other app choices take 15–25 minutes the first
 time (it downloads Python, Node and the apps); later benches reuse those downloads.
