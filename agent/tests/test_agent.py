@@ -1335,8 +1335,11 @@ def test_toolchain_reuses_installed_node():
 def test_env_keeps_ready_made_runtimes_in_bench_volume(tmp_path):
     import subprocess
     tools, cache = tmp_path / "tools", tmp_path / "cache"
+    c = plans.CACHE  # swap only the mount check: "$BD_SHARED/cache/pip" must stay as it is
     text = (plans.env_file({"python": "3.11", "node": "20"})
-            .replace(plans.CACHE, str(cache)).replace(plans.TOOLS, str(tools)))
+            .replace(f"[ -d {c} ] && [ -w {c} ]; then BD_SHARED={c};",
+                     f"[ -d {cache} ] && [ -w {cache} ]; then BD_SHARED={cache};")
+            .replace(plans.TOOLS, str(tools)))
 
     def resolved():
         script = text + 'echo "$UV_PYTHON_INSTALL_DIR|$NVM_DIR|$PIP_CACHE_DIR"'
