@@ -1412,3 +1412,25 @@ def test_bench_image_falls_back_to_plain_bench():
 
     be, pulled = _docker_backend({BENCH_IMAGE}, pull_ok=lambda ref: True)  # older bench: no image
     assert be._bench_image({"name": "old"}, logs.append) == BENCH_IMAGE and pulled == []
+
+
+def test_bench_container_is_created_with_long_timeout():
+    """Docker copies a ready-made bench (GBs) into the new volume before answering
+    the create call; the SDK's 60 s default timed out on a real laptop."""
+    from types import SimpleNamespace
+    from benchdesk import docker_backend
+    ready = "ghcr.io/x/benchdesk-bench:v16-erpnext"
+    be, _ = _docker_backend({ready, docker_backend.REDIS_IMAGE}, pull_ok=lambda ref: True)
+    runs = {"client": [], "slow": []}
+
+    def no_container(name):
+        raise _FakeDockerErrors.NotFound(name)
+
+    be.client.containers = SimpleNamespace(get=no_container,
+                                           run=lambda image, *a, **k: runs["client"].append(image))
+    be.slow_client = SimpleNamespace(containers=SimpleNamespace(
+        run=lambda image, *a, **k: runs["slow"].append(image)))
+    be.ensure_bench_containers({"name": "b", "image": ready, "web_port": 8001, "socketio_port": 9001},
+                               lambda line: None)
+    assert runs == {"client": [docker_backend.REDIS_IMAGE], "slow": [ready]}
+    assert docker_backend.CREATE_TIMEOUT >= 600

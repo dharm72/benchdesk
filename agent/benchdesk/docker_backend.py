@@ -16,6 +16,7 @@ from . import plans, stats
 BENCH_IMAGE = os.environ.get("BENCHDESK_BENCH_IMAGE", "frappe/bench:latest")
 REDIS_IMAGE = os.environ.get("BENCHDESK_REDIS_IMAGE", "redis:7-alpine")
 LABEL = "benchdesk"
+CREATE_TIMEOUT = 1800  # seconds Docker may take to create a bench container (see slow_client)
 CACHE_VOLUME = "benchdesk-cache"  # pip/uv/yarn/npm downloads + Python/Node, shared by benches
 BIND_HOST = os.environ.get("BENCHDESK_BIND", "127.0.0.1")  # set 0.0.0.0 to share sites on your LAN
 
@@ -33,6 +34,10 @@ class DockerBackend:
         self._docker = docker
         self.client = docker.from_env()
         self.api = self.client.api
+        # Creating a bench container from a ready-made image makes Docker copy a few GB
+        # into the new volume before it answers: minutes on a slow disk, far past the
+        # SDK's usual 60 s. Only that call uses this patient connection.
+        self.slow_client = docker.from_env(timeout=CREATE_TIMEOUT)
 
     # ----------------------------------------------------------------- status
     def ping(self) -> dict:
@@ -249,7 +254,7 @@ class DockerBackend:
             web, sio = bench["web_port"], bench["socketio_port"]
             log(f"Creating bench container (web :{web}, socketio :{sio})")
             try:
-                self.client.containers.run(
+                self.slow_client.containers.run(
                     image, ["sleep", "infinity"], name=plans.bench_container(name),
                     # init: a tiny PID 1 that reaps finished processes, so `bench start`
                     # restarts and cancelled steps don't leave zombies behind
