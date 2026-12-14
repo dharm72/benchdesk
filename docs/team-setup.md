@@ -55,6 +55,35 @@ read it:
 3. Paste it into BenchDesk when adding the app. It is used for that download only, hidden
    in logs, and not saved in the app's Git settings.
 
+## What these containers are
+
+In Docker Desktop, or VS Code's **Remote Explorer → Dev Containers**, you'll see more
+containers than benches. For a bench called `rohan` they are:
+
+| Container | What it is |
+|---|---|
+| `benchdesk-rohan` | **The bench**: Frappe, your apps, your sites. This is the one "Open in VS Code" attaches to, at `/workspace/frappe-bench`. |
+| `benchdesk-rohan-redis` | That bench's own Redis (cache and job queue). Every bench has one. |
+| `benchdesk-mariadb-10-6` | The database server shared by all **v15** benches. |
+| `benchdesk-mariadb-11-8` | The database server shared by all **v16** benches. |
+| `benchdesk-agent` | BenchDesk itself: the page at <http://localhost:8800>. |
+
+So two benches on the same Frappe version make five containers: two benches, two Redis,
+one MariaDB, plus the agent.
+
+The bench's image name tells you how it started: `ghcr.io/dharm72/benchdesk-bench:v16-erpnext`
+means it was made from the ready-made v16 + ERPNext image; `frappe/bench` means it was set up
+from scratch. Both work the same.
+
+In VS Code, a bench can list `frappe-bench /workspace/frappe-bench` more than once under it.
+Those are VS Code's recently opened folders, not more benches: opening the folder in two ways
+(BenchDesk's link and the Remote Explorer) saves two entries. Remove extras with the **×**
+that appears on hover.
+
+Stop and delete benches in BenchDesk, not in Docker Desktop. BenchDesk's **Delete** also
+removes the bench's sites from the database, its Redis and its volume; deleting a container
+in Docker Desktop leaves those behind and BenchDesk out of step.
+
 ## Everyone on the same BenchDesk version (optional)
 
 By default the installer gets the newest BenchDesk, which is what most teams want. If an
