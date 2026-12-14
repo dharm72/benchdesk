@@ -52,6 +52,8 @@ class DemoBackend:
         self._sleep(0.5)
 
     def ensure_bench_containers(self, bench, log):
+        if bench.get("image"):
+            log(f"Using ready-made bench {bench['image']}")
         log(f"Bench container on :{bench['web_port']} ready")
         self.state[plans.bench_container(bench["name"])] = "running"
         self.state["_version:" + plans.bench_container(bench["name"])] = bench.get("frappe_version", "version-15")

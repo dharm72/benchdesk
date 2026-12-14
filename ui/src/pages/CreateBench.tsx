@@ -109,6 +109,10 @@ export default function CreateBench() {
 
   if (!catalog) return <div className="muted">Loading catalog…</div>;
   const v = catalog.versions[version];
+  // Same rule as the agent: the fullest ready-made stack whose apps were all chosen.
+  const readyMade = (catalog.prebuilt?.stacks ?? [])
+    .filter((s) => s.version === version && s.apps.every((a) => selected.includes(a)))
+    .sort((a, b) => b.apps.length - a.apps.length)[0];
   const blocking = (checks ?? []).filter((c) => c.status === "fail");
 
   const toggle = (app: string) => {
@@ -384,8 +388,12 @@ export default function CreateBench() {
             <Checks checks={(checks ?? []).filter((c) => c.status === "warn")} />
           )}
           <p className="muted small">
-            First bench takes 10–25 minutes. You can close this page; the work keeps running, and you can Cancel or Retry
-            any time.
+            {readyMade
+              ? `Starts from a ready-made bench (${readyMade.tag}): about 2–5 minutes, plus a one-time download of a few GB` +
+                (selected.length + custom.length > readyMade.apps.length ? " and the time to fetch the other apps" : "") +
+                "."
+              : "First bench takes 10–25 minutes."}{" "}
+            You can close this page; the work keeps running, and you can Cancel or Retry any time.
           </p>
         </div>
       )}

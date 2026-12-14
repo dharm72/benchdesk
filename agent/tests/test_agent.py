@@ -1262,3 +1262,150 @@ def test_update_step_is_valid_bash_and_branch_rules():
             assert subprocess.run(["bash", "-n"], input=st.script, text=True).returncode == 0, st.name
     assert appops.branch_problem("version-15") is None and appops.branch_problem("feat/x-1") is None
     assert appops.branch_problem("a b") and appops.branch_problem("x.lock")
+
+
+# --------------------------------------------------------------------------- ready-made benches
+
+def _apps(version, *names, **override):
+    apps = [catalog.resolve_app(n, version) for n in names]
+    for a in apps:
+        a.update(override.get(a["name"], {}))
+    return apps
+
+
+def test_prebuilt_picks_fullest_stack_that_fits(monkeypatch):
+    monkeypatch.delenv("BENCHDESK_PREBUILT", raising=False)
+    monkeypatch.delenv("BENCHDESK_PREBUILT_REPO", raising=False)
+    repo = catalog.load_catalog()["prebuilt"]["repository"]
+    pick = catalog.prebuilt_image
+    assert pick("version-16", []) == f"{repo}:v16"
+    assert pick("version-16", _apps("version-16", "erpnext", "hrms")) == f"{repo}:v16-erpnext"
+    assert pick("version-15", _apps("version-15", "erpnext")) == f"{repo}:v15-erpnext"
+    # the baked ERPNext is the catalog's: a fork, another branch or a private copy can't reuse it
+    assert pick("version-16", _apps("version-16", "erpnext", erpnext={"branch": "develop"})) == f"{repo}:v16"
+    assert pick("version-16", _apps("version-16", "erpnext",
+                                    erpnext={"repo": "https://github.com/me/erpnext"})) == f"{repo}:v16"
+    assert pick("version-16", _apps("version-16", "erpnext", erpnext={"private": True})) == f"{repo}:v16"
+    monkeypatch.setenv("BENCHDESK_PREBUILT_REPO", "registry.local/bd")
+    assert pick("version-16", []) == "registry.local/bd:v16"
+    monkeypatch.setenv("BENCHDESK_PREBUILT", "0")
+    assert pick("version-16", _apps("version-16", "erpnext")) is None
+
+
+def test_create_bench_records_ready_made_image(env, monkeypatch):
+    client, store, backend = env
+    monkeypatch.delenv("BENCHDESK_PREBUILT", raising=False)
+    monkeypatch.delenv("BENCHDESK_PREBUILT_REPO", raising=False)
+    r = client.post("/api/benches", json={"name": "quick", "frappe_version": "version-16",
+                                         "apps": [{"name": "erpnext"}, {"name": "crm"}]})
+    wait_job(client, r.json()["job"]["id"])
+    assert store.get_bench("quick")["image"].endswith(":v16-erpnext")
+    # the same steps still run: they skip what the image already has, and crm is fetched
+    names = [s["name"] for s in client.get(f"/api/jobs/{r.json()['job']['id']}").json()["steps"]]
+    assert any(n.startswith("bench init") for n in names) and "Get app crm" in [n.split(" (")[0] for n in names]
+    assert "prebuilt" in client.get("/api/catalog").json()
+    monkeypatch.setenv("BENCHDESK_PREBUILT", "0")
+    assert "prebuilt" not in client.get("/api/catalog").json()
+    r = client.post("/api/benches", json={"name": "slow", "frappe_version": "version-16"})
+    wait_job(client, r.json()["job"]["id"])
+    assert store.get_bench("slow")["image"] is None
+
+
+def test_prebuild_script_runs_the_bench_steps():
+    import subprocess
+    from benchdesk import prebuild
+    s = prebuild.build_script("v15-erpnext")
+    assert s.index("uv python install 3.11") < s.index("bench init") < s.index("bench get-app")
+    assert "--frappe-branch version-15" in s and "--branch version-15" in s
+    assert "/workspace/.benchdesk-image" in s and "rm -rf /workspace/.tools/cache" in s
+    assert "bench get-app" not in prebuild.build_script("v16")
+    assert subprocess.run(["bash", "-n"], input=s, text=True).returncode == 0
+    with pytest.raises(catalog.CatalogError):
+        prebuild.build_script("v99")
+    for st in catalog.prebuilt_stacks():  # every stack names a real version and catalog apps
+        prebuild.build_script(st["tag"])
+
+
+def test_toolchain_reuses_installed_node():
+    s = plans.toolchain_step({"python": "3.11", "node": "20"}).script
+    assert "nvm use 20 >/dev/null 2>&1 || nvm install 20" in s
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs the env file with Linux paths")
+def test_env_keeps_ready_made_runtimes_in_bench_volume(tmp_path):
+    import subprocess
+    tools, cache = tmp_path / "tools", tmp_path / "cache"
+    text = (plans.env_file({"python": "3.11", "node": "20"})
+            .replace(plans.CACHE, str(cache)).replace(plans.TOOLS, str(tools)))
+
+    def resolved():
+        script = text + 'echo "$UV_PYTHON_INSTALL_DIR|$NVM_DIR|$PIP_CACHE_DIR"'
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout.strip().split("|")
+
+    cache.mkdir()
+    assert resolved() == [f"{cache}/python", f"{cache}/nvm", f"{cache}/cache/pip"]  # new bench
+    (tools / "nvm").mkdir(parents=True)
+    (tools / "nvm" / "nvm.sh").write_text("# nvm\n")
+    # ready-made: Python and Node stay in the bench, downloads still go to the shared cache
+    assert resolved() == [f"{tools}/python", f"{tools}/nvm", f"{cache}/cache/pip"]
+
+
+class _FakeDockerErrors:
+    class ImageNotFound(Exception):
+        pass
+
+    class NotFound(Exception):
+        pass
+
+
+def _docker_backend(local_images, pull_ok, volume_exists=False):
+    from types import SimpleNamespace
+    from benchdesk import docker_backend
+
+    be = object.__new__(docker_backend.DockerBackend)
+    be._docker = SimpleNamespace(errors=_FakeDockerErrors)
+    pulled = []
+
+    def get_image(ref):
+        if ref not in local_images:
+            raise _FakeDockerErrors.ImageNotFound(ref)
+
+    def get_volume(name):
+        if not volume_exists:
+            raise _FakeDockerErrors.NotFound(name)
+
+    def pull(ref, stream, decode):
+        pulled.append(ref)
+        if not pull_ok(ref):
+            yield {"error": "manifest unknown"}
+            return
+        local_images.add(ref)
+        yield {"status": "Pull complete"}
+
+    be.client = SimpleNamespace(images=SimpleNamespace(get=get_image), volumes=SimpleNamespace(get=get_volume))
+    be.api = SimpleNamespace(pull=pull)
+    return be, pulled
+
+
+def test_bench_image_falls_back_to_plain_bench():
+    from benchdesk.docker_backend import BENCH_IMAGE
+    ready = "ghcr.io/x/benchdesk-bench:v16"
+    bench = {"name": "b", "image": ready}
+    logs = []
+
+    be, pulled = _docker_backend(set(), pull_ok=lambda ref: True)
+    assert be._bench_image(bench, logs.append) == ready and pulled == [ready]
+    assert any("copying it into the bench's volume" in line for line in logs)
+
+    be, pulled = _docker_backend({ready}, pull_ok=lambda ref: True)   # always checks for a newer build
+    assert be._bench_image(bench, logs.append) == ready and pulled == [ready]
+
+    be, pulled = _docker_backend({ready}, pull_ok=lambda ref: ref != ready)  # offline: local copy
+    assert be._bench_image(bench, logs.append) == ready
+
+    be, pulled = _docker_backend(set(), pull_ok=lambda ref: ref != ready)   # no image: from scratch
+    assert be._bench_image(bench, logs.append) == BENCH_IMAGE and pulled == [ready, BENCH_IMAGE]
+    assert any("setting it up from scratch" in line for line in logs)
+
+    be, pulled = _docker_backend({BENCH_IMAGE}, pull_ok=lambda ref: True)  # older bench: no image
+    assert be._bench_image({"name": "old"}, logs.append) == BENCH_IMAGE and pulled == []

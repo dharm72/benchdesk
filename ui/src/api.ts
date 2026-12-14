@@ -54,6 +54,8 @@ export type CatalogApp = {
 export type Catalog = {
   versions: Record<string, { label: string; python: string; node: string; mariadb: string; default: boolean }>;
   apps: CatalogApp[];
+  /** Ready-made bench images; missing when the agent has them turned off. */
+  prebuilt?: { repository: string; stacks: { tag: string; version: string; apps: string[] }[] };
 };
 
 export type SiteSettings = {

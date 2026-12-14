@@ -30,8 +30,9 @@ Works on **Windows, macOS and Linux**. The only thing you install is Docker.
 
 3. Your browser opens **<http://localhost:8800>**. Click **+ New bench**.
 
-The first bench takes 15–25 minutes (it downloads Docker images, Python, Node and the apps).
-Later benches reuse those downloads.
+A bench with Frappe alone or Frappe + ERPNext starts from a **ready-made bench** and takes a few
+minutes (plus a one-time download of a few GB). Other app choices take 15–25 minutes the first
+time (it downloads Python, Node and the apps); later benches reuse those downloads.
 
 ## Using it
 
@@ -196,7 +197,16 @@ flushing), which makes large restores several times faster.
 
 ## Faster setup
 
-New benches share one Docker volume, `benchdesk-cache`, for pip / uv / yarn / npm downloads and
+**Ready-made benches.** For each Frappe version there are images with Python, Node, the bench
+CLI, `bench init` and the build already done: Frappe alone, and Frappe + ERPNext
+(`ghcr.io/dharm72/benchdesk-bench:v15`, `:v15-erpnext`, `:v16`, `:v16-erpnext`, for Intel/AMD and
+ARM). When the apps you pick include everything in one of them (with the catalog's repo and
+branch), the new bench starts as a copy of it, and the other apps are fetched as usual. They're
+rebuilt every week, so the code is recent; **Update** in the Apps tab brings it up to the minute.
+No internet, or no image for your CPU? The bench is set up from scratch instead, automatically.
+To always set up from scratch, run the agent with `-e BENCHDESK_PREBUILT=0`.
+
+New benches also share one Docker volume, `benchdesk-cache`, for pip / uv / yarn / npm downloads and
 the installed Python and Node versions. The first bench of a version downloads them; the next ones
 reuse them. Its size shows on the dashboard as "Shared cache". (Benches created before this
 version keep their own copies.)
@@ -236,6 +246,10 @@ cd agent && python -m pytest -q
 
 # end-to-end against a running agent (real Docker; CI runs this for v15 and v16)
 python scripts/e2e.py --version version-15 --apps erpnext
+
+# a ready-made bench image (CI builds and publishes them: .github/workflows/bench-images.yml)
+(cd agent && python -m benchdesk.prebuild v16-erpnext) > docker/bench.sh
+docker build -f docker/bench.Dockerfile -t benchdesk-bench:v16-erpnext .
 ```
 
 Against real Docker, drop `BENCHDESK_DEMO=1` (the agent then needs access to the Docker socket).
@@ -246,7 +260,8 @@ Against real Docker, drop `BENCHDESK_DEMO=1` (the agent then needs access to the
 | `agent/benchdesk/plans.py` | What each action does, as ordered steps (bash run in the bench container) |
 | `agent/benchdesk/jobs.py` | Runs steps, streams logs, masks secrets, Retry, port-clash handling |
 | `agent/benchdesk/docker_backend.py` | Everything that talks to Docker |
-| `agent/benchdesk/catalog.json` | Frappe versions and known apps |
+| `agent/benchdesk/catalog.json` | Frappe versions, known apps and ready-made stacks |
+| `agent/benchdesk/prebuild.py`, `docker/bench.Dockerfile` | Build a ready-made bench image from the same steps |
 | `ui/src` | React UI (dashboard, create wizard, bench page, job log) |
 | `install.sh`, `install.ps1` | One-command installers |
 
@@ -260,7 +275,7 @@ Against real Docker, drop `BENCHDESK_DEMO=1` (the agent then needs access to the
 
 ## Roadmap
 
-1. Ready-made bench images for common stacks (bench in ~2 minutes instead of 15–25)
+1. More ready-made stacks (ERPNext + HRMS, + India Compliance)
 2. Masking of customer data when restoring production backups
 3. Site snapshots with one-click rollback; v15 → v16 upgrade rehearsal
 4. `bench.lock` team templates; a preview site per Git branch
@@ -271,7 +286,8 @@ Against real Docker, drop `BENCHDESK_DEMO=1` (the agent then needs access to the
 
 Issues and pull requests are welcome. Every pull request runs the unit tests and creates real
 v15 and v16 benches in GitHub Actions (`.github/workflows/ci.yml`); every push to `main`
-publishes the image (`.github/workflows/release.yml`).
+publishes the image (`.github/workflows/release.yml`). Ready-made bench images are rebuilt every
+Sunday (`.github/workflows/bench-images.yml`).
 
 ## License
 

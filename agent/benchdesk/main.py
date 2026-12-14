@@ -240,7 +240,10 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
 
     @app.get("/api/catalog")
     def get_catalog():
-        return catalog.load_catalog()
+        data = dict(catalog.load_catalog())
+        if not catalog.prebuilt_enabled():
+            data.pop("prebuilt", None)  # the wizard then promises no quick setup
+        return data
 
     # ----------------------------------------------------------------- live stats
     stats_cache: dict = {"at": 0.0, "data": None, "info_at": 0.0, "info": {}}
@@ -367,6 +370,8 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         bench = store.save_bench({
             "name": req.name, "frappe_version": req.frappe_version, "mariadb": version["mariadb"],
             "web_port": web, "socketio_port": sio, "status": "creating",
+            # ready-made image to start from (None: plain frappe/bench, set up from scratch)
+            "image": catalog.prebuilt_image(req.frappe_version, apps),
             "apps": [{k: a[k] for k in ("name", "repo", "branch", "private")} for a in apps],
             "sites": [],
         })

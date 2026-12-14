@@ -121,20 +121,25 @@ CACHE = "/cache"  # benchdesk-cache volume, shared by all benches created since 
 def env_file(version: dict) -> str:
     """Sourced before every step. Download caches and the Python / Node installs live
     in the shared /cache volume when the container has it (benches created by this
-    version); older benches keep everything in their own volume."""
+    version); older benches keep everything in their own volume.
+
+    A bench made from a ready-made image already has Python and Node in its own
+    volume (the image was built without /cache): those stay where they are, so the
+    bench's virtualenv and node_modules keep working, and only downloads use /cache."""
     return f"""\
 if [ -d {CACHE} ] && [ -w {CACHE} ]; then BD_SHARED={CACHE}; else BD_SHARED={TOOLS}; fi
-export BD_SHARED
+if [ -s {TOOLS}/nvm/nvm.sh ]; then BD_RUNTIME={TOOLS}; else BD_RUNTIME=$BD_SHARED; fi
+export BD_SHARED BD_RUNTIME
 export UV_INSTALL_DIR={TOOLS}/bin
 export UV_TOOL_DIR={TOOLS}/uv-tools
 export UV_TOOL_BIN_DIR={TOOLS}/bin
-export UV_PYTHON_INSTALL_DIR=$BD_SHARED/python
+export UV_PYTHON_INSTALL_DIR=$BD_RUNTIME/python
 export UV_CACHE_DIR=$BD_SHARED/cache/uv
 export PIP_CACHE_DIR=$BD_SHARED/cache/pip
 export YARN_CACHE_FOLDER=$BD_SHARED/cache/yarn
 export npm_config_cache=$BD_SHARED/cache/npm
 export UV_NO_MODIFY_PATH=1
-export NVM_DIR=$BD_SHARED/nvm
+export NVM_DIR=$BD_RUNTIME/nvm
 export PATH={TOOLS}/bin:$PATH
 if [ -s "$NVM_DIR/nvm.sh" ]; then . "$NVM_DIR/nvm.sh"; nvm use --silent {version['node']} >/dev/null 2>&1 || true; fi
 export BENCHDESK_PYTHON="$(uv python find {version['python']} 2>/dev/null || true)"
@@ -147,6 +152,9 @@ def toolchain_step(version: dict) -> Step:
     py, node = version["python"], version["node"]
     body = f"""\
 mkdir -p {TOOLS}/bin
+if [ -f {WORKSPACE}/.benchdesk-image ]; then
+  echo ">> Ready-made bench: $(head -n 1 {WORKSPACE}/.benchdesk-image)"
+fi
 cat > {ENV_FILE} <<'BENCHDESK_ENV'
 {env_file(version)}BENCHDESK_ENV
 source {ENV_FILE}
@@ -167,7 +175,9 @@ if [ ! -s "$NVM_DIR/nvm.sh" ]; then
 fi
 . "$NVM_DIR/nvm.sh"
 echo ">> Node {node}"
-nvm install {node}
+# Already installed (ready-made image, or a second bench on the shared cache): use it
+# without asking the internet for the newest {node}.x.
+nvm use {node} >/dev/null 2>&1 || nvm install {node}
 nvm use {node} >/dev/null
 command -v yarn >/dev/null 2>&1 || npm install -g yarn
 if ! command -v bench >/dev/null 2>&1; then

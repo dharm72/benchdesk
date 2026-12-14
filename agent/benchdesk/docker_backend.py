@@ -131,15 +131,23 @@ class DockerBackend:
         c = self._get(name)
         return c.status if c else "missing"
 
-    def _pull(self, image: str, log: Log) -> None:
+    def _has_image(self, image: str) -> bool:
         try:
             self.client.images.get(image)
-            return
+            return True
         except self._docker.errors.ImageNotFound:
-            pass
-        log(f"Pulling {image} (first time only, this can take a few minutes)...")
+            return False
+
+    def _pull(self, image: str, log: Log, refresh: bool = False) -> None:
+        """Download `image` unless it's already here. With refresh, ask the registry
+        for a newer build too (only the changed layers are downloaded)."""
+        if not refresh and self._has_image(image):
+            return
+        log(f"Pulling {image} (this can take a few minutes the first time)...")
         last = 0.0
         for event in self.api.pull(image, stream=True, decode=True):
+            if event.get("error"):  # a streamed pull reports failures as events
+                raise RuntimeError(event["error"])
             now = time.time()
             status = event.get("status", "")
             if status.startswith(("Pull complete", "Digest", "Status")) or now - last > 5:
@@ -237,12 +245,12 @@ class DockerBackend:
 
         c = self._get(plans.bench_container(name))
         if c is None:
-            self._pull(BENCH_IMAGE, log)
+            image = self._bench_image(bench, log)
             web, sio = bench["web_port"], bench["socketio_port"]
             log(f"Creating bench container (web :{web}, socketio :{sio})")
             try:
                 self.client.containers.run(
-                    BENCH_IMAGE, ["sleep", "infinity"], name=plans.bench_container(name),
+                    image, ["sleep", "infinity"], name=plans.bench_container(name),
                     # init: a tiny PID 1 that reaps finished processes, so `bench start`
                     # restarts and cancelled steps don't leave zombies behind
                     detach=True, init=True, user="frappe", working_dir=plans.WORKSPACE,
@@ -263,6 +271,34 @@ class DockerBackend:
         elif c.status != "running":
             log("Starting bench container")
             c.start()
+
+    def _bench_image(self, bench: dict, log: Log) -> str:
+        """The image for a new bench container. A ready-made image has /workspace
+        filled in (toolchain, bench init, apps built); Docker copies that into the
+        bench's volume when the volume is new. If the image can't be had (offline,
+        no build for this CPU), fall back to frappe/bench: the steps that follow
+        then install everything themselves."""
+        image = bench.get("image")
+        if not image or image == BENCH_IMAGE:
+            self._pull(BENCH_IMAGE, log)
+            return BENCH_IMAGE
+        try:
+            # Ready-made images are rebuilt every week: get the newest one.
+            self._pull(image, log, refresh=True)
+        except Exception as e:  # noqa: BLE001
+            if self._has_image(image):
+                log(f"Couldn't check for a newer {image} ({str(e)[:200]}); using the copy on this computer")
+            else:
+                log(f"Couldn't get the ready-made bench {image} ({str(e)[:200]}); "
+                    "setting it up from scratch instead")
+                self._pull(BENCH_IMAGE, log)
+                return BENCH_IMAGE
+        try:
+            self.client.volumes.get(plans.bench_volume(bench["name"]))
+            log(f"Using ready-made bench {image}")
+        except self._docker.errors.NotFound:
+            log(f"Using ready-made bench {image}: copying it into the bench's volume (a minute or two)...")
+        return image
 
     def start_existing_containers(self, bench: str, log: Log) -> None:
         for n in (plans.redis_container(bench), plans.bench_container(bench)):

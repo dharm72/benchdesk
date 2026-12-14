@@ -15,6 +15,15 @@
       "default": true
     }
   },
+  "prebuilt": {
+    "repository": "ghcr.io/dharm72/benchdesk-bench",
+    "stacks": [
+      {"tag": "v15", "version": "version-15", "apps": []},
+      {"tag": "v15-erpnext", "version": "version-15", "apps": ["erpnext"]},
+      {"tag": "v16", "version": "version-16", "apps": []},
+      {"tag": "v16-erpnext", "version": "version-16", "apps": ["erpnext"]}
+    ]
+  },
   "apps": [
     {
       "name": "erpnext",

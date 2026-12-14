@@ -52,7 +52,10 @@ jobs:
       - name: Start agent
         run: |
           docker volume create benchdesk-data
+          # The weekly run sets everything up from scratch (no ready-made image), so
+          # both ways of creating a bench stay tested.
           docker run -d --name benchdesk-agent -p 127.0.0.1:8800:8800 \
+            -e BENCHDESK_PREBUILT=${{ github.event_name == 'schedule' && '0' || '1' }} \
             -v /var/run/docker.sock:/var/run/docker.sock -v benchdesk-data:/data benchdesk:ci
           for i in $(seq 1 30); do curl -fsS http://localhost:8800/api/health && break; sleep 1; done
       - name: Create bench, check site, settings, open, stop/start, delete

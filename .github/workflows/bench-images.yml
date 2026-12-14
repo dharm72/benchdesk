@@ -1,0 +1,117 @@
+name: Ready-made bench images
+
+# Builds ghcr.io/<owner>/benchdesk-bench:<stack> for every stack in
+# agent/benchdesk/catalog.json ("prebuilt"), for amd64 and arm64, each on its own
+# native runner (building ERPNext under emulation takes hours). Rebuilt weekly so new
+# benches start from recent app commits.
+on:
+  schedule:
+    - cron: "41 1 * * 0" # Sunday 01:41 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - agent/benchdesk/plans.py
+      - agent/benchdesk/prebuild.py
+      - agent/benchdesk/catalog.json
+      - docker/bench.Dockerfile
+      - .github/workflows/bench-images.yml
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: bench-images
+  cancel-in-progress: true
+
+env:
+  REPO: ghcr.io/${{ github.repository_owner }}/benchdesk-bench
+
+jobs:
+  stacks:
+    runs-on: ubuntu-latest
+    outputs:
+      tags: ${{ steps.list.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: echo "tags=$(python3 -c "import json;print(json.dumps([s['tag'] for s in json.load(open('agent/benchdesk/catalog.json'))['prebuilt']['stacks']]))")" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: stacks
+    name: ${{ matrix.stack }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: ${{ fromJSON(needs.stacks.outputs.tags) }}
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space (an ERPNext bench needs several GB)
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - name: Build script
+        working-directory: agent
+        run: python3 -m benchdesk.prebuild ${{ matrix.stack }} > ../docker/bench.sh
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/bench.Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: benchdesk-bench:test
+      - name: Check the bench inside
+        run: |
+          docker run --rm benchdesk-bench:test bash -c '
+            set -e
+            source /workspace/.benchdesk-env
+            cat /workspace/.benchdesk-image
+            cd /workspace/frappe-bench
+            bench --version; node -v; "$BENCHDESK_PYTHON" --version
+            env/bin/python -c "import frappe; print(\"frappe\", frappe.__version__)"
+            test -d sites/assets/frappe/dist
+            for app in $(tail -n +2 /workspace/.benchdesk-image | cut -d" " -f1); do
+              grep -qx "$app" sites/apps.txt
+            done'
+      - name: Push
+        run: |
+          docker tag benchdesk-bench:test "$REPO:${{ matrix.stack }}-${{ matrix.arch }}-${{ github.run_id }}"
+          docker push "$REPO:${{ matrix.stack }}-${{ matrix.arch }}-${{ github.run_id }}"
+
+  publish:
+    needs: [stacks, build]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: ${{ fromJSON(needs.stacks.outputs.tags) }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: One tag for both CPUs
+        run: |
+          # Both CPUs of this stack must have built and passed the check in this run;
+          # if either is missing this fails and the previous good :<stack> stays.
+          docker buildx imagetools create -t "$REPO:${{ matrix.stack }}" \
+            "$REPO:${{ matrix.stack }}-amd64-${{ github.run_id }}" \
+            "$REPO:${{ matrix.stack }}-arm64-${{ github.run_id }}"
+          docker buildx imagetools inspect "$REPO:${{ matrix.stack }}"
