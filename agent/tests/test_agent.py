@@ -1434,3 +1434,29 @@ def test_bench_container_is_created_with_long_timeout():
                                lambda line: None)
     assert runs == {"client": [docker_backend.REDIS_IMAGE], "slow": [ready]}
     assert docker_backend.CREATE_TIMEOUT >= 600
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs the check in bash with Linux paths")
+def test_toolchain_check_skips_when_everything_answers(tmp_path):
+    import subprocess
+    script = plans.ensure_toolchain_step({"python": "3.14", "node": "24"}).script
+    check = script.split("\nbash -c ")[0] + "\necho FULL\n"  # stand-in for the full install
+    envf, bin_ = tmp_path / "env", tmp_path / "bin"
+    bin_.mkdir()
+
+    def tool(name, out):
+        (bin_ / name).write_text(f"#!/bin/sh\necho {out}\n")
+        (bin_ / name).chmod(0o755)
+
+    def run():
+        return subprocess.run(["bash", "-c", check.replace(plans.ENV_FILE, str(envf))], capture_output=True,
+                              text=True, env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}).stdout
+
+    assert "FULL" in run()                                       # no env file yet
+    tool("bench", "5.31.1"); tool("node", "v24.24.0"); tool("python3.14", "Python 3.14")
+    envf.write_text(f'export PATH={bin_}:$PATH\nexport BENCHDESK_PYTHON={bin_}/python3.14\n')
+    assert "Toolchain present" in run() and "FULL" not in run()  # bench CLI anywhere on PATH
+    tool("node", "v20.19.0")
+    assert "FULL" in run()                                       # wrong Node version
+    tool("node", "v24.24.0"); (bin_ / "bench").unlink()
+    assert "FULL" in run()                                       # no bench CLI

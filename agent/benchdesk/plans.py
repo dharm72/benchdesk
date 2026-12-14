@@ -339,10 +339,17 @@ tail -n 20 {START_LOG}
 
 
 def ensure_toolchain_step(version: dict) -> Step:
-    """Fast path when the toolchain already exists; full install otherwise."""
+    """Fast path when the toolchain already exists; full install otherwise.
+
+    "Exists" means: with the bench's env loaded, `bench`, this version's Python and
+    this version's Node all answer. (The bench CLI can be the one frappe/bench ships
+    in ~/.local/bin, so looking only in .tools/bin re-ran the full step on every start.)"""
     full = toolchain_step(version)
     body = f"""\
-{DB_CLIENT_CONF}if [ -f {ENV_FILE} ] && [ -x {TOOLS}/bin/bench ]; then
+{DB_CLIENT_CONF}if [ -f {ENV_FILE} ] && (
+  source {ENV_FILE}
+  command -v bench && [ -x "$BENCHDESK_PYTHON" ] && node -v | grep -q '^v{version['node']}\\.'
+) >/dev/null 2>&1; then
   echo "Toolchain present"
   exit 0
 fi
