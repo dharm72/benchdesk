@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type AppStatus, type Bench, type Job } from "../api";
 import { ago } from "./Status";
+import { useGitHub } from "./GitHubAccount";
 
 type Act = (fn: () => Promise<Job>) => void;
 type LocalChanges = "skip" | "stash";
@@ -17,7 +18,9 @@ export default function AppsPanel({ bench, act }: { bench: Bench; act: Act }) {
   const [branchFor, setBranchFor] = useState<string | null>(null);
   const [uninstallFor, setUninstallFor] = useState<AppStatus | null>(null);
   const [removeFor, setRemoveFor] = useState<AppStatus | null>(null);
-  const hasPrivate = bench.apps.some((a) => a.private);
+  const account = useGitHub();
+  // Private apps use the connected GitHub account; a token field only without one.
+  const hasPrivate = bench.apps.some((a) => a.private) && account !== null && !account.connected;
 
   const load = () => {
     if (!running) return;

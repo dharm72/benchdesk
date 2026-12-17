@@ -126,6 +126,44 @@ export type AppStatus = {
 
 export type AppSpec = { name: string; repo?: string; branch?: string; private?: boolean; requires?: string[] };
 
+export type Compat = { status: "ok" | "fail" | "unknown"; message: string };
+export type BranchOption = { name: string; major: number | null; matches: boolean };
+
+/** What the agent read from a pasted repository link. */
+export type RepoInfo = {
+  ok: boolean;
+  repo: string;
+  github: boolean;
+  private: boolean;
+  needs_token: boolean;
+  branches: BranchOption[];
+  default_branch: string | null;
+  branch: string | null;
+  app_name: string | null;
+  title: string | null;
+  requires: string[];
+  frappe_app: boolean | null;
+  frappe_spec: string | null;
+  compat: Compat | null;
+  message: string;
+};
+
+export type GitHubAccount =
+  | { connected: false }
+  | { connected: true; login: string; name: string; email: string | null; avatar_url: string | null; owners: string[]; scopes: string[] };
+
+export type NewAppSpec = {
+  name: string;
+  title: string;
+  description: string;
+  publisher: string;
+  email: string;
+  license: string;
+  branch: string;
+  install_on: string[];
+  github: { owner: string; private: boolean } | null;
+};
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
@@ -152,6 +190,12 @@ export const api = {
     request<{ checks: Check[] }>("GET", `/api/preflight${version ? `?frappe_version=${version}` : ""}`),
   validateRepo: (repo: string, branch?: string, github_token?: string) =>
     request<RepoCheck>("POST", "/api/validate/repo", { repo, branch, github_token }),
+  inspectRepo: (repo: string, frappe_version: string, branch?: string, github_token?: string) =>
+    request<RepoInfo>("POST", "/api/repo/inspect", { repo, frappe_version, branch, github_token }),
+  github: () => request<GitHubAccount>("GET", "/api/github"),
+  githubConnect: (token: string) => request<GitHubAccount>("POST", "/api/github", { token }),
+  githubDisconnect: () => request<GitHubAccount>("DELETE", "/api/github"),
+  newApp: (bench: string, spec: NewAppSpec) => request<Job>("POST", `/api/benches/${bench}/new-app`, spec),
   validateNames: (q: { bench?: string; site?: string }) => {
     const params = new URLSearchParams();
     if (q.bench !== undefined) params.set("bench", q.bench);

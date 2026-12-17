@@ -96,9 +96,17 @@ time (it downloads Python, Node and the apps); later benches reuse those downloa
   socketio ports (8001/9001, 8002/9002, ...). If a port is taken on your computer, the next free
   one is used automatically.
 * **App catalog** (`agent/benchdesk/catalog.json`) maps every app to the branch that matches the
-  Frappe version and knows dependencies (hrms and india_compliance need erpnext). Your own apps
-  can be added from any Git URL, including private GitHub repos with a token (the token is
-  hidden in logs and removed from the git remote after cloning).
+  Frappe version and knows dependencies (hrms and india_compliance need erpnext).
+* **Your own apps from GitHub:** paste the repository link and BenchDesk reads the rest: the
+  app's name and title, its branches (the ones made for the bench's Frappe version first),
+  whether it is private, and which apps it needs. Pick a branch from the list and BenchDesk
+  checks it fits the bench's Frappe version (from the app's `pyproject.toml`, else the branch
+  name); a branch made for another version is refused before anything is downloaded.
+* **New apps:** *Apps → Create a new app* runs `bench new-app` from a form (title, publisher,
+  email, license, branch), installs it on the sites you pick and, with a connected GitHub
+  account, creates the repository (private by default) and pushes the first commit.
+* **GitHub account:** *Connect GitHub* (top right) saves one token for all benches; private apps
+  are then read, cloned and updated without asking for a token again.
 * **Login** for new sites: `Administrator` / `admin`.
 
 ## Dashboard
@@ -143,8 +151,8 @@ and how many new commits are waiting upstream.
 - **Uninstall…** removes an app from one site (backup first, on by default).
 - **Remove** takes an app off the bench once no site uses it; the folder is moved to
   `archived/apps/`, so the code is kept.
-- Private apps: enter a GitHub token in the Apps tab; it's used for that job only and
-  never saved in the app's git config.
+- Private apps use the connected GitHub account. Without one, a token can be given for a
+  single job; either way it is never saved in the app's git config.
 
 ## Huge backups (tens of GB)
 
@@ -220,7 +228,9 @@ version keep their own copies.)
   addressed to any other host name (DNS rebinding) or sent from another website (CSRF).
 * Bench web/socketio ports are published on `127.0.0.1` only. To share sites on your LAN,
   run the agent with `-e BENCHDESK_BIND=0.0.0.0`.
-* GitHub tokens are used only to clone, hidden in logs, and removed from saved jobs once they finish.
+* GitHub tokens are hidden in logs, removed from saved jobs once they finish, and never written into
+  a bench's git config. A connected account's token is kept only in BenchDesk's own database
+  (owner-only file in the `benchdesk-data` volume) and is never sent back to the page.
 
 ## Checks before creating
 

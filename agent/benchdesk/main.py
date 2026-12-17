@@ -19,7 +19,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import appops, __version__, backups, catalog, plans, security, site_settings, sqlcut, stats, validation
+from . import appops, __version__, backups, catalog, gitrepo, newapp, plans, security, site_settings, sqlcut, stats, validation
 from .jobs import JobRunner
 from .store import Store
 
@@ -100,6 +100,34 @@ class SwitchBranch(BaseModel):
 
 class TokenOnly(BaseModel):
     github_token: str | None = None
+
+
+class RepoInspect(BaseModel):
+    repo: str
+    frappe_version: str
+    branch: str | None = None
+    github_token: str | None = None
+
+
+class GitHubConnect(BaseModel):
+    token: str = Field(min_length=10, max_length=300)
+
+
+class NewAppGitHub(BaseModel):
+    owner: str
+    private: bool = True
+
+
+class NewApp(BaseModel):
+    name: str
+    title: str = ""
+    description: str = ""
+    publisher: str = ""
+    email: str = ""
+    license: str = "mit"
+    branch: str = "develop"
+    install_on: list[str] = Field(default_factory=list)
+    github: NewAppGitHub | None = None
 
 
 class UninstallApp(BaseModel):
@@ -214,7 +242,19 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         info = backend.system_info() if hasattr(backend, "system_info") else {"ok": True}
         return validation.preflight(info, free, running, version)
 
-    def check_custom_apps(apps: list[dict], token: str | None) -> None:
+    def given_or_saved(token: str | None) -> str | None:
+        """A token typed into the form wins; otherwise the connected GitHub account's."""
+        return (token or "").strip() or store.github_token()
+
+    def token_for_apps(bench: dict, apps: list[str], token: str | None) -> str | None:
+        """The saved account's token is only sent for apps recorded as private, so an
+        expired token can't break updates of public apps."""
+        if (token or "").strip():
+            return token.strip()
+        private = {a["name"] for a in bench.get("apps", []) if a.get("private")}
+        return store.github_token() if private & set(apps) else None
+
+    def check_custom_apps(apps: list[dict], token: str | None, frappe_version: str) -> None:
         seen = set()
         for a in apps:
             if a["name"] in seen:
@@ -225,6 +265,10 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
             res = validation.check_repo(a["repo"], a["branch"] or None, token if a["private"] else None)
             if not res["ok"]:
                 raise HTTPException(422, f"{a['name']}: {res['message']}")
+            problem = gitrepo.compat_problem(a["repo"], a["branch"] or res.get("default_branch"),
+                                             frappe_version, a["private"], token)
+            if problem:
+                raise HTTPException(422, f"{a['name']}: {problem}")
 
     def submit(bench: str, title: str, steps, secrets=None, kind="task") -> dict:
         return public_job(runner.submit(bench, title, steps, secrets, kind))
@@ -308,7 +352,48 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
     @app.post("/api/validate/repo")
     def validate_repo(req: RepoCheck):
         return validation.check_repo(req.repo.strip(), (req.branch or "").strip() or None,
-                                     req.github_token or None)
+                                     given_or_saved(req.github_token))
+
+    @app.post("/api/repo/inspect")
+    def inspect_repo(req: RepoInspect):
+        """Paste a link: app name, branches, public/private, Frappe version fit."""
+        branch = (req.branch or "").strip() or None
+        if branch and appops.branch_problem(branch):
+            raise HTTPException(422, appops.branch_problem(branch))
+        try:
+            catalog.version_info(req.frappe_version)
+            return gitrepo.inspect(req.repo, req.frappe_version, branch, given_or_saved(req.github_token))
+        except (gitrepo.RepoError, catalog.CatalogError) as e:
+            raise HTTPException(422, str(e)) from e
+
+    # ----------------------------------------------------------------- GitHub account
+    def account_view() -> dict:
+        acc = store.github_account()
+        if not acc or not store.github_token():
+            return {"connected": False}
+        return {"connected": True, **{k: acc.get(k) for k in ("login", "name", "email", "avatar_url",
+                                                              "owners", "scopes")}}
+
+    @app.get("/api/github")
+    def github_get():
+        return account_view()
+
+    @app.post("/api/github")
+    def github_connect(req: GitHubConnect):
+        token = req.token.strip()
+        try:
+            acc = gitrepo.github_account(token)
+        except gitrepo.RepoError as e:
+            raise HTTPException(422, str(e)) from e
+        store.set_setting("github_token", token)
+        store.set_setting("github_account", json.dumps(acc))
+        return account_view()
+
+    @app.delete("/api/github")
+    def github_disconnect():
+        store.set_setting("github_token", None)
+        store.set_setting("github_account", None)
+        return account_view()
 
     @app.get("/api/validate/names")
     def validate_names(bench: str | None = None, site: str | None = None, for_bench: str | None = None):
@@ -341,8 +426,9 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
                                        for a in req.apps])
         except catalog.CatalogError as e:
             raise HTTPException(422, str(e)) from e
-        if any(a["private"] for a in apps) and not req.github_token:
-            raise HTTPException(422, "Private apps need a GitHub token")
+        token = given_or_saved(req.github_token) if any(a["private"] for a in apps) else None
+        if any(a["private"] for a in apps) and not token:
+            raise HTTPException(422, "Private apps need a GitHub token: connect your GitHub account")
 
         app_names = [a["name"] for a in apps]
         sites = []
@@ -364,7 +450,7 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
             blockers = validation.blocking(run_preflight(req.frappe_version))
             if blockers:
                 raise HTTPException(422, " ".join(blockers))
-        check_custom_apps(apps, req.github_token)
+        check_custom_apps(apps, token, req.frappe_version)
 
         web, sio = store.allocate_ports()
         bench = store.save_bench({
@@ -376,9 +462,9 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
             "sites": [],
         })
         args = {"bench": bench, "apps": apps, "sites": sites,
-                "db_root_password": store.db_root_password(), "token": req.github_token}
+                "db_root_password": store.db_root_password(), "token": token}
         job = submit_plan(req.name, f"Create bench {req.name}", "create_bench_plan", args,
-                          [store.db_root_password(), req.github_token], kind="create")
+                          [store.db_root_password(), *appops.token_secrets(token)], kind="create")
         return {"bench": with_live_state(store.get_bench(req.name)), "job": job}
 
     def guarded(name: str) -> dict:
@@ -419,19 +505,49 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         missing = [d for d in app_["requires"] if d not in present]
         if missing:
             raise HTTPException(422, f"{app_['name']} needs {missing} on the bench first")
-        if app_["private"] and not req.github_token:
-            raise HTTPException(422, "Private apps need a GitHub token")
+        token = given_or_saved(req.github_token) if app_["private"] else None
+        if app_["private"] and not token:
+            raise HTTPException(422, "Private apps need a GitHub token: connect your GitHub account")
         if app_["name"] in {a["name"] for a in bench.get("apps", [])}:
             raise HTTPException(409, f"{app_['name']} is already on this bench")
-        check_custom_apps([app_], req.github_token)
+        check_custom_apps([app_], token, bench["frappe_version"])
         sites = {s["name"] for s in bench.get("sites", [])}
         bad = set(req.install_on) - sites
         if bad:
             raise HTTPException(422, f"Unknown sites: {sorted(bad)}")
         return submit_plan(name, f"Add app {app_['name']}", "add_app_plan",
                            {"bench": bench, "app": app_, "install_on": req.install_on,
-                            "token": req.github_token, "db_root_password": store.db_root_password()},
-                           [req.github_token, store.db_root_password()])
+                            "token": token, "db_root_password": store.db_root_password()},
+                           [*appops.token_secrets(token), store.db_root_password()])
+
+    @app.post("/api/benches/{name}/new-app")
+    def new_app(name: str, req: NewApp):
+        """bench new-app, optionally with a new GitHub repository it is pushed to."""
+        bench = guarded(name)
+        spec = {k: (getattr(req, k) or "").strip() for k in
+                ("name", "title", "description", "publisher", "email", "license", "branch")}
+        problem = newapp.spec_problem(spec)
+        if problem:
+            raise HTTPException(422, problem)
+        if spec["name"] in bench_app_names(bench):
+            raise HTTPException(409, f"{spec['name']} is already on this bench")
+        sites = {s["name"] for s in bench.get("sites", [])}
+        bad = set(req.install_on) - sites
+        if bad:
+            raise HTTPException(422, f"Unknown sites: {sorted(bad)}")
+        github, token = None, None
+        if req.github:
+            token = store.github_token()
+            if not token:
+                raise HTTPException(422, "Connect your GitHub account first (top right), or untick GitHub.")
+            owner = req.github.owner.strip()
+            if not re.match(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$", owner):
+                raise HTTPException(422, "Pick the GitHub account or organisation for the repository.")
+            github = {"owner": owner, "private": req.github.private}
+        return submit_plan(name, f"New app {spec['name']}", "new_app_plan",
+                           {"bench": bench, "spec": spec, "install_on": req.install_on,
+                            "db_root_password": store.db_root_password(), "github": github, "token": token},
+                           [*appops.token_secrets(token), store.db_root_password()])
 
     @app.post("/api/benches/{name}/sites")
     def add_site(name: str, req: SiteSpec):
@@ -728,9 +844,9 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
 
     @app.post("/api/benches/{name}/apps/{app_name}/branches")
     def app_branches(name: str, app_name: str, req: TokenOnly):
-        github_token = req.github_token
         bench = get_bench(name)
         check_app(bench, app_name)
+        github_token = token_for_apps(bench, [app_name], req.github_token)
         container = require_running(bench)
         code, out = backend.exec_output(container, appops.branches_script(app_name, github_token))
         if code != 0:
@@ -748,8 +864,9 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         for a in apps:
             check_app(bench, a)
         title = f"Update {apps[0]}" if len(apps) == 1 else f"Update {len(apps)} apps"
-        return submit(name, title, appops.update_plan(bench, apps, req.local_changes, req.github_token),
-                      appops.token_secrets(req.github_token))
+        token = token_for_apps(bench, apps, req.github_token)
+        return submit(name, title, appops.update_plan(bench, apps, req.local_changes, token),
+                      appops.token_secrets(token))
 
     @app.post("/api/benches/{name}/apps/{app_name}/switch-branch")
     def switch_branch(name: str, app_name: str, req: SwitchBranch):
@@ -760,9 +877,10 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         problem = appops.branch_problem(branch)
         if problem:
             raise HTTPException(422, problem)
+        token = token_for_apps(bench, [app_name], req.github_token)
         return submit(name, f"Switch {app_name} to {branch}",
-                      appops.switch_branch_plan(bench, app_name, branch, req.local_changes, req.github_token),
-                      appops.token_secrets(req.github_token))
+                      appops.switch_branch_plan(bench, app_name, branch, req.local_changes, token),
+                      appops.token_secrets(token))
 
     @app.post("/api/benches/{name}/sites/{site}/uninstall-app/{app_name}")
     def uninstall_app(name: str, site: str, app_name: str, req: UninstallApp):

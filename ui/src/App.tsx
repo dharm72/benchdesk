@@ -5,6 +5,7 @@ import CreateBench from "./pages/CreateBench";
 import BenchDetail from "./pages/BenchDetail";
 import JobPage from "./pages/JobPage";
 import JobToasts from "./components/Toasts";
+import { GitHubButton } from "./components/GitHubAccount";
 
 type Theme = "light" | "dark";
 const THEME_KEY = "benchdesk.theme";
@@ -145,6 +146,7 @@ export default function App() {
           BenchDesk
         </a>
         <div className="spacer" />
+        <GitHubButton />
         <ThemeSwitch />
         <a className="btn primary" href="#/new">
           New bench

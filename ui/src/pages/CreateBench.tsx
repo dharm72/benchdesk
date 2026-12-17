@@ -1,23 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type AppSpec, type Catalog, type Check, type RepoCheck } from "../api";
+import { api, type AppSpec, type Catalog, type Check } from "../api";
 import { navigate } from "../App";
 import Checks, { debounce } from "../components/Checks";
+import GitAppForm, { type GitAppDraft } from "../components/GitAppForm";
 import { askNotificationPermission } from "../components/Toasts";
 
 type SiteDraft = { name: string; apps: string[]; error?: string | null };
-type CustomApp = {
-  name: string;
-  repo: string;
-  branch: string;
-  private: boolean;
-  requires: string;
-  check?: RepoCheck | null;
-  checking?: boolean;
-};
+/** One "your own app" entry: `draft` is null until its link has been read. */
+type CustomApp = { id: number; draft: GitAppDraft | null };
 
 const STEPS = ["Version", "Apps", "Sites", "Review"];
-const APP_NAME_RE = /^[a-z][a-z0-9_]*$/;
-const REPO_RE = /^(https:\/\/|git@)[\w.@:/~-]+$/;
+let nextId = 1;
 
 function siteFull(name: string) {
   const n = name.trim().toLowerCase().replace(/\.$/, "");
@@ -44,7 +37,6 @@ export default function CreateBench() {
   const [checks, setChecks] = useState<Check[] | null>(null);
   const [selected, setSelected] = useState<string[]>(["erpnext"]);
   const [custom, setCustom] = useState<CustomApp[]>([]);
-  const [token, setToken] = useState("");
   const [sites, setSites] = useState<SiteDraft[]>([]);
   const [error, setError] = useState("");
   const [canForce, setCanForce] = useState(false);
@@ -101,7 +93,8 @@ export default function CreateBench() {
     checkSites(sites);
   }, [siteKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const allApps = useMemo(() => [...selected, ...custom.filter((c) => c.name).map((c) => c.name)], [selected, custom]);
+  const customNames = custom.map((c) => c.draft?.name).filter((n): n is string => !!n);
+  const allApps = useMemo(() => [...selected, ...customNames], [selected, customNames.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setSites((ss) => ss.map((s) => ({ ...s, apps: s.apps.filter((a) => allApps.includes(a)) })));
@@ -125,50 +118,26 @@ export default function CreateBench() {
     }
   };
 
-  const setCustomAt = (i: number, patch: Partial<CustomApp>) =>
-    setCustom((cur) => cur.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  const setDraftAt = (id: number, draft: GitAppDraft | null) =>
+    setCustom((cur) => cur.map((x) => (x.id === id ? { ...x, draft } : x)));
 
-  const customProblem = (c: CustomApp, i: number): string | null => {
-    if (!APP_NAME_RE.test(c.name)) return "App name: lowercase letters, digits and _ (e.g. my_app).";
-    if (c.name === "frappe" || catalog.apps.some((a) => a.name === c.name) && selected.includes(c.name))
-      return `${c.name} is already selected above.`;
-    if (custom.findIndex((x) => x.name === c.name) !== i) return "Listed twice.";
-    if (!REPO_RE.test(c.repo)) return "Repo: https://github.com/you/your_app";
-    const missing = c.requires
-      .split(",")
-      .map((x) => x.trim())
-      .filter((x) => x && !allApps.includes(x));
-    if (missing.length) return `Needs ${missing.join(", ")} — add it too.`;
-    return null;
+  /** App names another entry already uses, for entry `id`. */
+  const takenFor = (id: number): Record<string, string> => {
+    const out: Record<string, string> = { frappe: "frappe is always included." };
+    selected.forEach((n) => (out[n] = `${n} is already selected above.`));
+    custom.forEach((c) => {
+      if (c.id !== id && c.draft?.name) out[c.draft.name] = `${c.draft.name} is already added below.`;
+    });
+    return out;
   };
-
-  const checkRepo = async (i: number) => {
-    const c = custom[i];
-    setCustomAt(i, { checking: true, check: null });
-    try {
-      const res = await api.validateRepo(c.repo, c.branch || undefined, c.private ? token || undefined : undefined);
-      setCustomAt(i, { checking: false, check: res });
-      return res.ok;
-    } catch (e) {
-      setCustomAt(i, { checking: false, check: { ok: false, message: (e as Error).message } });
-      return false;
-    }
-  };
+  const missingFor = (d: GitAppDraft | null) => (d ? d.requires.filter((r) => !allApps.includes(r)) : []);
 
   const nameOk = !!name && !nameError && nameChecked === name;
-  const customOk = custom.every((c, i) => !customProblem(c, i));
-  const needsToken = custom.some((c) => c.private);
+  const customOk = custom.every((c) => c.draft?.ready && missingFor(c.draft).length === 0);
   const sitesOk = sites.every((s) => !localSiteProblem(s.name) && !s.error);
-  const canNext = [nameOk && !!version && blocking.length === 0, customOk && (!needsToken || !!token), sitesOk, true][step];
+  const canNext = [nameOk && !!version && blocking.length === 0, customOk, sitesOk, true][step];
 
-  const next = async () => {
-    if (step === 1) {
-      // Verify every custom repo/branch before moving on
-      const results = await Promise.all(custom.map((c, i) => (c.check?.ok ? Promise.resolve(true) : checkRepo(i))));
-      if (results.some((ok) => !ok)) return;
-    }
-    setStep(step + 1);
-  };
+  const next = () => setStep(step + 1);
 
   const submit = async (force = false) => {
     askNotificationPermission();
@@ -177,14 +146,17 @@ export default function CreateBench() {
     setCanForce(false);
     const apps: AppSpec[] = [
       ...selected.map((n) => ({ name: n })),
-      ...custom.map((c) => ({
-        name: c.name,
-        repo: c.repo,
-        branch: c.branch || undefined,
-        private: c.private,
-        requires: c.requires.split(",").map((x) => x.trim()).filter(Boolean),
-      })),
+      ...custom
+        .filter((c) => c.draft)
+        .map((c) => ({
+          name: c.draft!.name,
+          repo: c.draft!.repo,
+          branch: c.draft!.branch,
+          private: c.draft!.private,
+          requires: c.draft!.requires,
+        })),
     ];
+    const token = custom.map((c) => c.draft?.token).find(Boolean);
     try {
       const res = await api.createBench({
         name,
@@ -270,45 +242,30 @@ export default function CreateBench() {
           </div>
 
           <h4>Your own apps</h4>
-          {custom.map((c, i) => {
-            const problem = (c.name || c.repo) ? customProblem(c, i) : null;
+          <p className="muted small">Paste a GitHub link. The app name, branches and private or public are read from it.</p>
+          {custom.map((c) => {
+            const missing = missingFor(c.draft);
             return (
-              <div key={i} className="custom-app">
-                <div className="custom-row">
-                  <input placeholder="app_name" value={c.name} onChange={(e) => setCustomAt(i, { name: e.target.value.trim(), check: null })} />
-                  <input
-                    className="grow"
-                    placeholder="https://github.com/you/your_app"
-                    value={c.repo}
-                    onChange={(e) => setCustomAt(i, { repo: e.target.value.trim(), check: null })}
-                  />
-                  <input placeholder="branch" value={c.branch} onChange={(e) => setCustomAt(i, { branch: e.target.value.trim(), check: null })} />
-                  <input placeholder="needs (e.g. erpnext)" value={c.requires} onChange={(e) => setCustomAt(i, { requires: e.target.value })} />
-                  <label className="small">
-                    <input type="checkbox" checked={c.private} onChange={(e) => setCustomAt(i, { private: e.target.checked, check: null })} /> private
-                  </label>
-                  <button className="btn" disabled={!!problem || !c.repo || c.checking} onClick={() => checkRepo(i)}>
-                    {c.checking ? "Checking…" : "Check"}
-                  </button>
-                  <button className="btn ghost" onClick={() => setCustom(custom.filter((_, j) => j !== i))}>
-                    ✕
+              <div key={c.id} className="custom-app">
+                <div className="row custom-head">
+                  <strong className="small">{c.draft?.title || c.draft?.name || "New app from GitHub"}</strong>
+                  <div className="spacer" />
+                  <button className="btn ghost small-btn" onClick={() => setCustom(custom.filter((x) => x.id !== c.id))}>
+                    Remove
                   </button>
                 </div>
-                {problem && <small className="err">{problem}</small>}
-                {!problem && c.check && <small className={c.check.ok ? "okmsg" : "err"}>{c.check.ok ? "✓ " : "✕ "}{c.check.message}</small>}
+                <GitAppForm frappeVersion={version} taken={takenFor(c.id)} onChange={(d) => setDraftAt(c.id, d)} autoFocus />
+                {missing.length > 0 && (
+                  <small className="err">
+                    {c.draft?.name} needs {missing.join(", ")}: tick it above.
+                  </small>
+                )}
               </div>
             );
           })}
-          <button className="btn ghost" onClick={() => setCustom([...custom, { name: "", repo: "", branch: "", private: false, requires: "" }])}>
-            + Add app from Git
+          <button className="btn ghost" onClick={() => setCustom([...custom, { id: nextId++, draft: null }])}>
+            + Add app from GitHub
           </button>
-          {needsToken && (
-            <label className="field">
-              <span>GitHub token (for private repos)</span>
-              <input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="ghp_…" />
-              <small className="muted">Used only to clone; removed afterwards and hidden in logs.</small>
-            </label>
-          )}
         </div>
       )}
 

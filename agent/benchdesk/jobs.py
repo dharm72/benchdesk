@@ -461,6 +461,20 @@ class JobRunner:
             b["apps"] = apps
         self.store.update_bench(job["bench"], fn)
 
+    def _action_github_create_repo(self, job, log, owner, repo_name, private, description=""):
+        """Uses the saved GitHub account, so the token is never stored in the job."""
+        from . import gitrepo
+
+        token = self.store.github_token()
+        account = self.store.github_account() or {}
+        if not token:
+            raise RuntimeError("No GitHub account is connected. Connect it (top right), then press Retry.")
+        try:
+            res = gitrepo.create_repo(token, owner, account.get("login", ""), repo_name, private, description)
+        except gitrepo.RepoError as e:
+            raise RuntimeError(str(e)) from e
+        log(res["message"])
+
     def _action_copy_upload(self, job, log, upload_id, dest):
         tar_path = self.store.data_dir / "uploads" / f"{upload_id}.tar"
         if not tar_path.exists():

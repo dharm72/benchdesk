@@ -6,6 +6,8 @@ import DeleteDialog from "../components/DeleteDialog";
 import { BackupsPanel, RestoreUpload } from "../components/Backups";
 import LogViewer from "../components/LogViewer";
 import AppsPanel from "../components/AppsPanel";
+import GitAppForm, { type GitAppDraft } from "../components/GitAppForm";
+import NewAppForm from "../components/NewAppForm";
 import { MetricTiles, ProcessRail, downProcesses } from "../components/Metrics";
 import { useStats } from "../lib";
 
@@ -291,97 +293,122 @@ function SitesTab({ bench, act }: { bench: Bench; act: Act }) {
   );
 }
 
+type AddMode = "" | "github" | "catalog" | "new";
+
 function AppsTab({ bench, catalog, act }: { bench: Bench; catalog: Catalog; act: Act }) {
   const present = bench.apps.map((a) => a.name);
   const available = catalog.apps.filter((a) => !present.includes(a.name));
+  const [mode, setMode] = useState<AddMode>("");
   const [pick, setPick] = useState("");
-  const [custom, setCustom] = useState({
-    name: "",
-    repo: "",
-    branch: "",
-    private: false,
-  });
-  const [token, setToken] = useState("");
-  const [installOn, setInstallOn] = useState<string[]>([]);
-  const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState<GitAppDraft | null>(null);
+  const [installOn, setInstallOn] = useState<string[]>(bench.sites.map((s) => s.name));
+  const toggle = (m: AddMode) => setMode(mode === m ? "" : m);
 
-  const sitesPicker = (
-    <div className="chips">
-      <span className="muted small">Install on:</span>
-      {bench.sites.map((s) => (
-        <label key={s.name} className={`chip toggle ${installOn.includes(s.name) ? "on" : ""}`}>
-          <input
-            type="checkbox"
-            checked={installOn.includes(s.name)}
-            onChange={() => setInstallOn(installOn.includes(s.name) ? installOn.filter((x) => x !== s.name) : [...installOn, s.name])}
-          />
-          {s.name}
-        </label>
-      ))}
-    </div>
+  const taken: Record<string, string> = Object.fromEntries(
+    ["frappe", ...present].map((n) => [n, `${n} is already on this bench.`]),
   );
+  const missingDeps = (draft?.requires ?? []).filter((r) => !present.includes(r));
+  const pickMeta = catalog.apps.find((a) => a.name === pick);
+  const pickMissing = (pickMeta?.requires ?? []).filter((r) => !present.includes(r));
+
+  const sitesPicker =
+    bench.sites.length > 0 ? (
+      <div className="chips">
+        <span className="muted small">Install on:</span>
+        {bench.sites.map((s) => (
+          <label key={s.name} className={`chip toggle ${installOn.includes(s.name) ? "on" : ""}`}>
+            <input
+              type="checkbox"
+              checked={installOn.includes(s.name)}
+              onChange={() => setInstallOn(installOn.includes(s.name) ? installOn.filter((x) => x !== s.name) : [...installOn, s.name])}
+            />
+            {s.name}
+          </label>
+        ))}
+      </div>
+    ) : null;
 
   return (
     <div className="stack">
       <AppsPanel bench={bench} act={act} />
 
-      <div>
-        <button className={`btn ${adding ? "on" : ""}`} onClick={() => setAdding(!adding)} aria-expanded={adding}>
-          Add an app
+      <div className="row">
+        <span className="small muted">Add an app:</span>
+        <button className={`btn ${mode === "github" ? "on" : ""}`} onClick={() => toggle("github")} aria-expanded={mode === "github"}>
+          From GitHub
+        </button>
+        <button className={`btn ${mode === "catalog" ? "on" : ""}`} onClick={() => toggle("catalog")} aria-expanded={mode === "catalog"}>
+          From the catalog
+        </button>
+        <button className={`btn ${mode === "new" ? "on" : ""}`} onClick={() => toggle("new")} aria-expanded={mode === "new"}>
+          Create a new app
         </button>
       </div>
-      {adding && (
+
+      {mode === "github" && (
         <div className="panel sunken">
-          <h3>Add an app</h3>
-          <div className="row">
+          <h3>Add an app from GitHub</h3>
+          <GitAppForm frappeVersion={bench.frappe_version} taken={taken} onChange={setDraft} autoFocus />
+          {draft && missingDeps.length > 0 && (
+            <small className="err">Add {missingDeps.join(", ")} to the bench first: {draft.name} needs it.</small>
+          )}
+          {draft && sitesPicker}
+          {draft && (
+            <div>
+              <button
+                className="btn primary"
+                disabled={bench.busy || !draft.ready || missingDeps.length > 0}
+                onClick={() =>
+                  act(() =>
+                    api.addApp(
+                      bench.name,
+                      { name: draft.name, repo: draft.repo, branch: draft.branch, private: draft.private, requires: draft.requires },
+                      installOn,
+                      draft.token,
+                    ),
+                  )
+                }
+              >
+                Add {draft.title || draft.name}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {mode === "catalog" && (
+        <div className="panel sunken">
+          <h3>Add an app from the catalog</h3>
+          <label className="field">
+            <span>App</span>
             <select value={pick} onChange={(e) => setPick(e.target.value)}>
-              <option value="">From catalog…</option>
+              <option value="">Choose an app…</option>
               {available.map((a) => (
-                <option key={a.name} value={a.name} disabled={a.requires.some((r) => !present.includes(r))}>
+                <option key={a.name} value={a.name}>
                   {a.title} ({a.branches[bench.frappe_version]})
-                  {a.requires.some((r) => !present.includes(r)) ? ` — needs ${a.requires.join(", ")}` : ""}
                 </option>
               ))}
             </select>
-            <span className="muted small">or from Git:</span>
-            <input placeholder="app_name" value={custom.name} onChange={(e) => setCustom({ ...custom, name: e.target.value })} />
-            <input
-              className="grow"
-              placeholder="https://github.com/you/app"
-              value={custom.repo}
-              onChange={(e) => setCustom({ ...custom, repo: e.target.value })}
-            />
-            <input placeholder="branch" value={custom.branch} onChange={(e) => setCustom({ ...custom, branch: e.target.value })} />
-            <label className="small">
-              <input type="checkbox" checked={custom.private} onChange={(e) => setCustom({ ...custom, private: e.target.checked })} />{" "}
-              private
-            </label>
+            {pickMeta && <small className="muted">{pickMeta.description}</small>}
+            {pickMissing.length > 0 && <small className="err">Add {pickMissing.join(", ")} first: {pickMeta?.title} needs it.</small>}
+          </label>
+          {sitesPicker}
+          <div>
+            <button
+              className="btn primary"
+              disabled={bench.busy || !pick || pickMissing.length > 0}
+              onClick={() => act(() => api.addApp(bench.name, { name: pick }, installOn))}
+            >
+              Add app
+            </button>
           </div>
-          {custom.private && <input type="password" placeholder="GitHub token" value={token} onChange={(e) => setToken(e.target.value)} />}
-          {bench.sites.length > 0 && sitesPicker}
-          <button
-            className="btn primary"
-            disabled={bench.busy || (!pick && !(custom.name && custom.repo))}
-            onClick={() =>
-              act(() =>
-                api.addApp(
-                  bench.name,
-                  pick
-                    ? { name: pick }
-                    : {
-                        name: custom.name,
-                        repo: custom.repo,
-                        branch: custom.branch || undefined,
-                        private: custom.private,
-                      },
-                  installOn,
-                  token || undefined,
-                ),
-              )
-            }
-          >
-            Add app
-          </button>
+        </div>
+      )}
+
+      {mode === "new" && (
+        <div className="panel sunken">
+          <h3>Create a new app</h3>
+          <NewAppForm bench={bench} knownApps={catalog.apps.map((a) => a.name)} act={act} />
         </div>
       )}
     </div>

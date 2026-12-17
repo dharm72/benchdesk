@@ -44,6 +44,22 @@ class Store:
             self._db.commit()
             return value
 
+    def set_setting(self, key: str, value: str | None) -> None:
+        """Save a setting; None removes it."""
+        with self._lock:
+            if value is None:
+                self._db.execute("DELETE FROM settings WHERE key=?", (key,))
+            else:
+                self._db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, value))
+            self._db.commit()
+
+    def github_token(self) -> str | None:
+        return self.setting("github_token")
+
+    def github_account(self) -> dict | None:
+        raw = self.setting("github_account")
+        return json.loads(raw) if raw else None
+
     def db_root_password(self) -> str:
         return self.setting("db_root_password", lambda: secrets.token_urlsafe(18))
 

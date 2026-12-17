@@ -126,9 +126,10 @@ class FakeBackend:
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    from benchdesk import validation
+    from benchdesk import gitrepo, validation
     monkeypatch.setattr(validation, "check_repo",
                         lambda repo, branch, token=None, timeout=25: {"ok": True, "message": "ok"})
+    monkeypatch.setattr(gitrepo, "compat_problem", lambda *a, **k: None)  # no network in tests
     store = Store(tmp_path)
     store.setting("db_root_password", lambda: "secret-pw-123")
     backend = FakeBackend()
@@ -1460,3 +1461,250 @@ def test_toolchain_check_skips_when_everything_answers(tmp_path):
     assert "FULL" in run()                                       # wrong Node version
     tool("node", "v24.24.0"); (bin_ / "bench").unlink()
     assert "FULL" in run()                                       # no bench CLI
+
+
+# --------------------------------------------------------------------------- apps from GitHub, GitHub account, new app
+
+def test_repo_links_are_normalised():
+    from benchdesk.gitrepo import RepoError, normalise
+    for text in ("https://github.com/acme/my-app", "github.com/acme/my-app", "https://github.com/acme/my-app.git",
+                 "https://github.com/acme/my-app/", "git@github.com:acme/my-app.git", "  https://www.github.com/acme/my-app "):
+        n = normalise(text)
+        assert n["repo"] == "https://github.com/acme/my-app" and n["github"] and n["owner"] == "acme", text
+    assert normalise("https://github.com/acme/my-app/tree/feature/x-1")["ref_hint"] == "feature/x-1"
+    other = normalise("https://gitlab.com/acme/tools/my_app.git")
+    assert other["github"] is False and other["name"] == "my_app"
+    for bad in ("", "my_app", "ftp://x/y", "https://github.com/acme"):
+        with pytest.raises(RepoError):
+            normalise(bad)
+
+
+def test_app_files_are_read():
+    from benchdesk import gitrepo
+    py = gitrepo.parse_pyproject('[project]\nname = "india_compliance"\n\n[tool.bench.frappe-dependencies]\n'
+                                 'frappe = ">=16.0.0-dev,<17.0.0"\nerpnext = ">=16.0.0"\n')
+    assert py == {"name": "india_compliance", "frappe": ">=16.0.0-dev,<17.0.0"}
+    assert gitrepo.parse_setup_py('setup(\n    name="hrms",\n    version=v)') == "hrms"
+    hooks = gitrepo.parse_hooks('app_name = "x"\napp_title = "Gurukrupa Tools"\n'
+                                'required_apps = ["frappe/erpnext", "hrms", "frappe"]\n')
+    assert hooks == {"title": "Gurukrupa Tools", "requires": ["erpnext", "hrms"]}
+    assert gitrepo.python_name("India-Compliance") == "india_compliance"
+
+
+def test_frappe_version_compatibility():
+    from benchdesk.gitrepo import branch_major, compat, spec_allows_major as ok, suggest_branch
+    assert ok(">=16.0.0-dev,<17.0.0", 16) and not ok(">=16.0.0-dev,<17.0.0", 15)
+    assert ok(">=15.40.0,<16", 15) and not ok(">=15.40.0,<16", 16)
+    assert ok("~=15.0", 15) and not ok("~=15.0", 16) and ok("^16.2.0", 16) and ok("==16.*", 16)
+    assert ok(">=14", 16) and not ok("<15", 15)
+    assert branch_major("version-15") == 15 and branch_major("version-16-hotfix") == 16
+    assert branch_major("v15") == 15 and branch_major("feature/v16-x") == 16
+    assert branch_major("develop") is None and branch_major("main") is None
+    assert compat("main", "version-16", ">=16.0.0,<17")["status"] == "ok"
+    assert compat("main", "version-16", ">=15.0.0,<16")["status"] == "fail"
+    assert compat("version-15", "version-16", None)["status"] == "fail"
+    assert compat("version-16", "version-16", None)["status"] == "ok"
+    assert compat("develop", "version-16", None)["status"] == "unknown"
+    br = ["develop", "main", "version-15", "version-15-hotfix", "version-16", "version-16-beta"]
+    assert suggest_branch(br, "version-16", "develop") == "version-16"
+    assert suggest_branch(["develop", "version-16-hotfix"], "version-16", "develop") == "version-16-hotfix"
+    assert suggest_branch(["develop", "main"], "version-16", "main") == "main"
+    assert suggest_branch(["main", "feature/x"], "version-16", "main", hint="feature/x/apps/hooks.py") == "feature/x"
+
+
+def _fake_github(monkeypatch, private=False, token="ghp_good", files=None):
+    """ls_remote and fetch_file without the network."""
+    from benchdesk import gitrepo
+    files = files if files is not None else {
+        "pyproject.toml": '[project]\nname = "gk_tools"\n[tool.bench.frappe-dependencies]\nfrappe = ">=16.0.0,<17.0.0"\n',
+        "gk_tools/hooks.py": 'app_title = "GK Tools"\nrequired_apps = ["erpnext"]\n'}
+    seen = {"fetch_tokens": set()}
+
+    def ls(repo, tok=None, timeout=25):
+        if private and tok != token:
+            return {"ok": False, "branches": [], "default": None, "auth": True, "message": "could not read Username"}
+        return {"ok": True, "branches": ["develop", "version-15", "version-16"], "default": "develop",
+                "auth": False, "message": ""}
+
+    def fetch(owner, name, ref, path, tok):
+        seen["fetch_tokens"].add(tok)
+        return files.get(path)
+
+    monkeypatch.setattr(gitrepo, "ls_remote", ls)
+    monkeypatch.setattr(gitrepo, "fetch_file", fetch)
+    return seen
+
+
+def test_inspect_public_repo(monkeypatch):
+    from benchdesk import gitrepo
+    seen = _fake_github(monkeypatch)
+    r = gitrepo.inspect("github.com/acme/gk-tools.git", "version-16")
+    assert r["ok"] and r["repo"] == "https://github.com/acme/gk-tools" and r["private"] is False
+    assert r["branch"] == "version-16" and r["app_name"] == "gk_tools" and r["title"] == "GK Tools"
+    assert r["requires"] == ["erpnext"] and r["frappe_app"] and r["compat"]["status"] == "ok"
+    assert [b["name"] for b in r["branches"]][0] == "version-16" and r["branches"][0]["matches"]
+    assert seen["fetch_tokens"] == {None}  # public: no token sent
+    r = gitrepo.inspect("https://github.com/acme/gk-tools", "version-15", branch="version-15")
+    assert r["compat"]["status"] == "fail" and "needs frappe" in r["compat"]["message"]
+    r = gitrepo.inspect("https://github.com/acme/gk-tools", "version-16", branch="nope")
+    assert not r["ok"] and "isn't in the repository" in r["message"]
+
+
+def test_inspect_private_repo(monkeypatch):
+    from benchdesk import gitrepo
+    seen = _fake_github(monkeypatch, private=True)
+    r = gitrepo.inspect("https://github.com/acme/gk-tools", "version-16")
+    assert not r["ok"] and r["private"] and r["needs_token"]
+    r = gitrepo.inspect("https://github.com/acme/gk-tools", "version-16", token="ghp_wrong")
+    assert not r["ok"] and r["needs_token"] and "can't read it" in r["message"]
+    r = gitrepo.inspect("https://github.com/acme/gk-tools", "version-16", token="ghp_good")
+    assert r["ok"] and r["private"] and r["app_name"] == "gk_tools" and seen["fetch_tokens"] == {"ghp_good"}
+
+
+def test_inspect_without_frappe_files(monkeypatch):
+    from benchdesk import gitrepo
+    _fake_github(monkeypatch, files={})
+    r = gitrepo.inspect("https://github.com/acme/Some-App", "version-16", branch="develop")
+    assert r["ok"] and r["app_name"] == "some_app" and r["frappe_app"] is False
+    assert r["compat"]["status"] == "unknown" and "hooks.py" in r["message"]
+
+
+def test_github_account_api_and_saved_token(env, monkeypatch):
+    client, store, backend = env
+    from benchdesk import gitrepo
+    assert client.get("/api/github").json() == {"connected": False}
+
+    def account(token):
+        if token != "ghp_good_token":
+            raise gitrepo.RepoError("GitHub didn't accept this token.")
+        return {"login": "dev1", "name": "Dev One", "email": "dev1@example.com", "avatar_url": None,
+                "owners": ["dev1", "acme"], "scopes": ["repo"]}
+    monkeypatch.setattr(gitrepo, "github_account", account)
+    r = client.post("/api/github", json={"token": "ghp_bad_token"})
+    assert r.status_code == 422 and "didn't accept" in r.json()["detail"]
+    r = client.post("/api/github", json={"token": "ghp_good_token"}).json()
+    assert r["connected"] and r["login"] == "dev1" and r["owners"] == ["dev1", "acme"]
+    assert "ghp_good_token" not in client.get("/api/github").text  # never sent back
+
+    # The saved token is used for a private app when the form gives none
+    _fake_github(monkeypatch, private=True, token="ghp_good_token")
+    r = client.post("/api/repo/inspect", json={"repo": "https://github.com/acme/gk-tools",
+                                               "frappe_version": "version-16"}).json()
+    assert r["ok"] and r["private"] and r["app_name"] == "gk_tools"
+    assert client.post("/api/repo/inspect", json={"repo": "not a link", "frappe_version": "version-16"}).status_code == 422
+    r = client.post("/api/benches", json={
+        "name": "acc", "frappe_version": "version-16",
+        "apps": [{"name": "erpnext"},
+                 {"name": "gk_tools", "repo": "https://github.com/acme/gk-tools", "branch": "version-16",
+                  "private": True, "requires": ["erpnext"]}]})
+    assert r.status_code == 201, r.text
+    job = wait_job(client, r.json()["job"]["id"])
+    assert job["status"] == "done"
+    assert any("ghp_good_token" in s[2] for s in backend.scripts)
+    import json as _j
+    assert "ghp_good_token" not in _j.dumps(store.get_job(job["id"]))
+    assert store.get_bench("acc")["apps"][1] == {"name": "gk_tools", "repo": "https://github.com/acme/gk-tools",
+                                                 "branch": "version-16", "private": True}
+
+    assert client.delete("/api/github").json() == {"connected": False}
+    r = client.post("/api/benches/acc/apps", json={"app": {"name": "other", "repo": "https://github.com/acme/other",
+                                                           "branch": "main", "private": True}})
+    assert r.status_code == 422 and "GitHub token" in r.json()["detail"]
+
+
+def test_incompatible_branch_is_refused(env, monkeypatch):
+    client, store, backend = env
+    from benchdesk import gitrepo
+    monkeypatch.setattr(gitrepo, "compat_problem",
+                        lambda *a, **k: "The branch is made for Frappe v15, but the bench runs Frappe v16.")
+    r = client.post("/api/benches", json={"name": "old", "frappe_version": "version-16",
+                                         "apps": [{"name": "gk", "repo": "https://github.com/a/gk", "branch": "version-15"}]})
+    assert r.status_code == 422 and "made for Frappe v15" in r.json()["detail"]
+
+
+def test_new_app_answers_bench_prompts(tmp_path):
+    """The sitecustomize answers click prompts by their text, so bench new-app runs
+    without a keyboard; unknown prompts get their default; a refused answer stops."""
+    import json as _j
+    import subprocess
+    import sys
+    from benchdesk import newapp
+    (tmp_path / "sitecustomize.py").write_text(newapp.SITECUSTOMIZE)
+    spec = {"name": "gk_tools", "title": "GK Tools", "description": "", "publisher": "Acme",
+            "email": "dev@acme.com", "license": "mit", "branch": "develop"}
+    (tmp_path / "answers.json").write_text(_j.dumps(newapp.answers(spec)))
+    code = ("import click\n"
+            "print('R', click.prompt('App Title', default=lambda: 'x'))\n"
+            "print('R', click.prompt('App Email'))\n"
+            "print('R', click.confirm('Create GitHub Workflow action for unittests', default=True))\n"
+            "print('R', click.prompt('Branch Name', default='main'))\n"
+            "print('R', click.prompt('Something new', default='dflt'))\n")
+    env = dict(os.environ, PYTHONPATH=str(tmp_path), BENCHDESK_NEWAPP_ANSWERS=str(tmp_path / "answers.json"))
+    r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=30)
+    got = [line[2:] for line in r.stdout.splitlines() if line.startswith("R ")]
+    assert got == ["GK Tools", "dev@acme.com", "False", "develop", "dflt"], r.stdout + r.stderr
+    loop = "import click\nwhile True: click.prompt('App Email')\n"
+    r = subprocess.run([sys.executable, "-c", loop], env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 3 and "not accepted" in r.stderr
+
+
+def test_new_app_rules():
+    from benchdesk.newapp import spec_problem
+    good = {"name": "gk_tools", "title": "GK Tools", "description": "", "publisher": "Acme",
+            "email": "dev@acme.com", "license": "mit", "branch": "develop"}
+    assert spec_problem(good) is None
+    for patch in ({"name": "GK-Tools"}, {"name": "class"}, {"name": "erpnext"}, {"email": "nope"},
+                  {"publisher": ""}, {"license": "wtfpl"}, {"branch": "a b"}, {"title": "x\ny"},
+                  {"title": "GK-Tools"}, {"title": "1 Tools"}):
+        assert spec_problem({**good, **patch}), patch
+
+
+def test_new_app_api_with_github(env, monkeypatch):
+    client, store, backend = env
+    from benchdesk import gitrepo
+    site = _bench_with_site(client, "na", "a")
+    body = {"name": "gk_tools", "title": "GK Tools", "publisher": "Acme", "email": "dev@acme.com",
+            "install_on": [site], "github": {"owner": "acme", "private": True}}
+    r = client.post("/api/benches/na/new-app", json=body)
+    assert r.status_code == 422 and "Connect your GitHub account" in r.json()["detail"]
+    assert client.post("/api/benches/na/new-app", json={**body, "name": "erpnext", "github": None}).status_code in (409, 422)
+    assert client.post("/api/benches/na/new-app", json={**body, "install_on": ["x.localhost"], "github": None}).status_code == 422
+
+    store.set_setting("github_token", "ghp_saved_123456")
+    store.set_setting("github_account", '{"login": "dev1", "owners": ["dev1", "acme"]}')
+    created = []
+    monkeypatch.setattr(gitrepo, "create_repo", lambda token, owner, login, name, private, description="": (
+        created.append((token, owner, login, name, private)) or {"created": True, "url": "u", "message": "Created"}))
+    job = client.post("/api/benches/na/new-app", json=body).json()
+    job = wait_job(client, job["id"])
+    assert job["status"] == "done", job
+    names = [s["name"] for s in job["steps"]]
+    assert names[names.index("Create app gk_tools"):] == [
+        "Create app gk_tools", "Record app gk_tools", "Create GitHub repository acme/gk_tools",
+        "Push gk_tools to GitHub", "Record gk_tools on GitHub", f"Install gk_tools on {site}",
+        f"Record gk_tools on {site}", "Restart bench processes"]
+    assert created == [("ghp_saved_123456", "acme", "dev1", "gk_tools", True)]
+    script = next(s[2] for s in backend.scripts if "bench new-app gk_tools" in s[2])
+    assert "BENCHDESK_NEWAPP_ANSWERS" in script and '"app publisher": "Acme"' in script
+    push = next(s[2] for s in backend.scripts if "push -u origin" in s[2])
+    assert "https://github.com/acme/gk_tools.git" in push and "extraheader" in push
+    b = store.get_bench("na")
+    assert {"name": "gk_tools", "repo": "https://github.com/acme/gk_tools", "branch": "develop",
+            "private": True} in b["apps"]
+    assert "gk_tools" in b["sites"][0]["apps"]
+    import json as _j
+    assert "ghp_saved_123456" not in _j.dumps(store.get_job(job["id"]))
+    assert client.post("/api/benches/na/new-app", json=body).status_code == 409  # already on the bench
+
+
+def test_new_app_scripts_are_valid_bash():
+    import subprocess
+    from benchdesk import newapp
+    bench = {"name": "b", "frappe_version": "version-15", "web_port": 8001, "socketio_port": 9001, "sites": []}
+    spec = {"name": "gk_tools", "title": "GK Tools", "description": "It's \"GK\" $(x)", "publisher": "O'Brien & Co",
+            "email": "dev@acme.com", "license": "mit", "branch": "feature/start"}
+    for st in newapp.new_app_plan(bench=bench, spec=spec, install_on=["a.localhost"], db_root_password="pw",
+                                  github={"owner": "acme", "private": True}, token="tok"):
+        if st.kind == "exec":
+            r = subprocess.run(["bash", "-n"], input=st.script, text=True, capture_output=True)
+            assert r.returncode == 0, (st.name, r.stderr)

@@ -43,17 +43,31 @@ For very large databases, tick **Slim copy**; see
 
 ## Your company's own apps
 
-Add them in the **New bench** wizard (or later in the bench's **Apps** tab) with their Git
-URL and branch.
+Add them in the **New bench** wizard (or later in the bench's **Apps** tab → **From GitHub**):
+paste the repository link. BenchDesk fills in the app's name, marks it private or public,
+lists its branches with the ones for your Frappe version first, and checks the branch you
+pick works with that version.
 
-If the repo is **private on GitHub**, each developer needs their own GitHub token that can
-read it:
+If the repos are **private**, each developer connects their own GitHub account once:
 
 1. On GitHub: **Settings → Developer settings → Personal access tokens → Fine-grained
-   tokens → Generate new token**.
-2. Give it **read access to the contents** of your app repositories.
-3. Paste it into BenchDesk when adding the app. It is used for that download only, hidden
-   in logs, and not saved in the app's Git settings.
+   tokens → Generate new token**. For company repos, pick the organisation as
+   **Resource owner**.
+2. Give it access to your app repositories, with **Contents: Read and write**. To create
+   repositories for new apps from BenchDesk, also **Administration: Read and write**.
+3. In BenchDesk click **Connect GitHub** (top right) and paste it. Every bench then uses
+   it; it is hidden in logs and never saved in the apps' Git settings.
+
+(Organisations that restrict fine-grained tokens may need to approve the token first, under
+the organisation's **Settings → Personal access tokens**.)
+
+## Starting a new app
+
+In the bench's **Apps** tab → **Create a new app**: give it a title (the app name is made
+from it), publisher, email and license. Tick **Create a GitHub repository** to have
+BenchDesk create `github.com/<you or your organisation>/<app name>` (private by default)
+and push the first commit. Then **Open in VS Code** and start coding; teammates add the
+app to their benches from its GitHub link.
 
 ## What these containers are
 

@@ -421,6 +421,12 @@ def add_app_plan(bench: dict, app: dict, install_on: list[str], token: str | Non
     return steps
 
 
+def new_app_plan(**kwargs) -> list[Step]:
+    """bench new-app (+ GitHub repository); lives in newapp.py, named here so Retry finds it."""
+    from .newapp import new_app_plan as plan
+    return plan(**kwargs)
+
+
 def add_site_plan(bench: dict, site: dict, db_root_password: str) -> list[Step]:
     version = catalog.version_info(bench["frappe_version"])
     return infra_steps(bench, version) + [ensure_toolchain_step(version)] + site_steps(site, db_root_password)
