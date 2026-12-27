@@ -20,6 +20,16 @@ STALL_SECONDS = 600  # warn when a step prints nothing for this long
 class Cancelled(Exception):
     pass
 
+
+def plan_function(name: str):
+    """A job's stored plan names the function that builds its steps: `create_bench_plan`
+    (in plans) or `appops.update_plan`."""
+    if name.startswith("appops."):
+        from . import appops
+
+        return getattr(appops, name[len("appops."):], None)
+    return getattr(plans, name, None) if name else None
+
 # Lines that usually carry the real reason a command failed.
 _ERROR_PATTERNS = [
     re.compile(r"^(ERROR\b|E: |fatal: |error: |npm ERR!|yarn error|Error: )"),
@@ -106,7 +116,16 @@ class JobRunner:
         job["error"] = None
         job["stalled"] = False
         self._cancel.discard(job_id)
-        refreshed = self._refresh_steps(job)
+        new_steps = self._latest_steps(job)
+        # An optional step that failed (e.g. a fetch that hit a network error) let the job go on
+        # and fail later, at the Summary. Retrying only the Summary can't help, so start again
+        # from that step (and re-run what follows it).
+        for i, step in enumerate(job["steps"][:job["current"]]):
+            wants = new_steps[i].get("retry") if new_steps else step.get("retry")
+            if step.get("status") == "skipped" and wants:
+                job["current"] = i
+                break
+        refreshed = self._refresh_steps(job, new_steps)
         for step in job["steps"][job["current"]:]:
             step["status"] = "pending"
         self.store.save_job(job)
@@ -158,19 +177,26 @@ class JobRunner:
                               "(or just slow, like a big download). You can Cancel and then Retry.")
             self._save(job)
 
-    def _refresh_steps(self, job: dict) -> bool:
-        """Swap in up-to-date step definitions for the steps that have not run yet."""
-        new_steps = None
+    def _latest_steps(self, job: dict) -> list[dict] | None:
+        """The job's steps as this agent version would build them (None if unknown or different)."""
         plan = job.get("plan") or self._rebuild_create_plan(job)
-        if plan and hasattr(plans, plan.get("fn", "")):
-            try:
-                new_steps = [st.to_dict() for st in getattr(plans, plan["fn"])(**plan["args"])]
-            except Exception:  # noqa: BLE001 - fall back to the stored steps
-                new_steps = None
+        fn = plan_function(plan.get("fn", "")) if plan else None
+        if fn is None:
+            return None
+        try:
+            new_steps = [st.to_dict() for st in fn(**plan["args"])]
+        except Exception:  # noqa: BLE001 - fall back to the stored steps
+            return None
+        if [x["name"] for x in new_steps] != [x["name"] for x in job["steps"]]:
+            return None
+        return new_steps
+
+    def _refresh_steps(self, job: dict, new_steps: list[dict] | None = None) -> bool:
+        """Swap in up-to-date step definitions for the steps that have not run yet."""
         changed = False
-        if new_steps and [x["name"] for x in new_steps] == [x["name"] for x in job["steps"]]:
+        if new_steps:
             for old, new in zip(job["steps"][job["current"]:], new_steps[job["current"]:]):
-                for key in ("script", "user", "action", "args", "optional", "kind"):
+                for key in ("script", "user", "action", "args", "optional", "retry", "kind"):
                     if old.get(key) != new.get(key):
                         old[key] = new[key]
                         changed = True

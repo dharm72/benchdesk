@@ -1251,6 +1251,35 @@ def test_app_operations_api_and_guards(env):
     assert store.get_bench("ap")["apps"] == []
 
 
+def test_retry_after_failed_fetch_runs_the_update_again(env):
+    """A fetch hit a network error: the optional update step was skipped and the job failed at
+    the Summary. Retry must fetch again, not only show the same Summary."""
+    client, store, backend = env
+    _bench_with_site(client, "rf", "a")
+    real = backend.exec_stream
+    state = {"fetch_fails": True}
+
+    def exec_stream(container, script, user, log, env=None, pidfile=None):
+        real(container, script, user, log, env, pidfile)
+        if "Fetching" in script:
+            failed, state["fetch_fails"] = state["fetch_fails"], False
+            return 1 if failed else 0
+        if "Result per app" in script:
+            return 1 if not state["fetch_fails"] and len([s for s in backend.scripts if "Fetching" in s[2]]) < 2 else 0
+        return 0
+    backend.exec_stream = exec_stream
+    job = wait_job(client, client.post("/api/benches/rf/apps/update", json={"apps": ["erpnext"]}).json()["id"])
+    assert job["status"] == "failed" and job["error"].startswith("Summary")
+    assert store.get_job(job["id"])["plan"]["fn"] == "appops.update_plan"
+    ran = len(backend.scripts)
+    client.post(f"/api/jobs/{job['id']}/retry")
+    job = wait_job(client, job["id"])
+    assert job["status"] == "done"
+    rerun = [s[2] for s in backend.scripts[ran:]]
+    assert any("Fetching" in s for s in rerun) and any("bench --site" in s for s in rerun)
+    assert "git_retry" in rerun[0] and "http.version=HTTP/1.1" in rerun[0]
+
+
 def test_update_step_is_valid_bash_and_branch_rules():
     import subprocess
     from benchdesk import appops

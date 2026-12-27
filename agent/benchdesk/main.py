@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import appops, __version__, backups, catalog, gitrepo, newapp, plans, security, site_settings, sqlcut, stats, validation
-from .jobs import JobRunner
+from .jobs import JobRunner, plan_function
 from .store import Store
 
 
@@ -274,7 +274,7 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         return public_job(runner.submit(bench, title, steps, secrets, kind))
 
     def submit_plan(bench: str, title: str, fn: str, args: dict, secrets=None, kind="task") -> dict:
-        steps = getattr(plans, fn)(**args)
+        steps = plan_function(fn)(**args)
         return public_job(runner.submit(bench, title, steps, secrets, kind, plan={"fn": fn, "args": args}))
 
     # ----------------------------------------------------------------- meta
@@ -865,8 +865,9 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
             check_app(bench, a)
         title = f"Update {apps[0]}" if len(apps) == 1 else f"Update {len(apps)} apps"
         token = token_for_apps(bench, apps, req.github_token)
-        return submit(name, title, appops.update_plan(bench, apps, req.local_changes, token),
-                      appops.token_secrets(token))
+        return submit_plan(name, title, "appops.update_plan",
+                           {"bench": bench, "apps": apps, "local_changes": req.local_changes, "token": token},
+                           appops.token_secrets(token))
 
     @app.post("/api/benches/{name}/apps/{app_name}/switch-branch")
     def switch_branch(name: str, app_name: str, req: SwitchBranch):

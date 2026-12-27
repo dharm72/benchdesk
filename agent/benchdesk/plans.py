@@ -88,6 +88,7 @@ class Step:
     action: str = ""
     args: dict = field(default_factory=dict)
     optional: bool = False  # failure is logged but the job continues
+    retry: bool = False  # if this optional step failed, Retry runs it again (and everything after it)
 
     def to_dict(self) -> dict:
         return asdict(self)

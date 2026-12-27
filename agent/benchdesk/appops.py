@@ -62,6 +62,17 @@ result() {  # app status message
   echo "BENCHDESK_RESULT $1 $2 $3"
   printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> RESULTS_FILE
 }
+git_retry() {  # git <args> up to 3 times; after a failure use HTTP/1.1 (GitHub's HTTP/2 streams sometimes drop)
+  local n H=""
+  for n in 1 2 3; do
+    if [ "$n" -gt 1 ]; then
+      echo "Network problem; trying again in $((n * 5))s ($n/3, over HTTP/1.1) ..."
+      sleep $((n * 5)); H="-c http.version=HTTP/1.1"
+    fi
+    timeout "${GIT_TIMEOUT:-600}" git $H "$@" && return 0
+  done
+  return 1
+}
 """.replace("RESULTS_FILE", RESULTS)
 
 
@@ -149,6 +160,8 @@ def update_app_step(app: str, local_changes: str, token: str | None) -> Step:
     body = f"""{GIT_FNS}
 cd apps/{app}
 NAME={app}
+# a Retry runs this again: drop the result of the earlier attempt
+[ -f {RESULTS} ] && sed -i "/^$NAME\\t/d" {RESULTS}
 BR=$(git rev-parse --abbrev-ref HEAD)
 if [ "$BR" = HEAD ]; then
   result $NAME skipped "not on a branch (detached HEAD) - check out a branch first"
@@ -157,14 +170,14 @@ fi
 R=$(remote_of); TB=$(tracked_branch)
 if [ -z "$R" ]; then result $NAME skipped "has no git remote"; exit 0; fi
 echo "Fetching $R/$TB ..."
-if ! timeout 600 git {git_auth(token)}fetch "$R" "+refs/heads/$TB:refs/remotes/$R/$TB"; then
-  result $NAME failed "could not fetch $R/$TB (network, or a private repo needs a GitHub token)"
+if ! git_retry {git_auth(token)}fetch "$R" "+refs/heads/$TB:refs/remotes/$R/$TB"; then
+  result $NAME failed "could not fetch $R/$TB after 3 tries (network problem, or a private repo needs a GitHub token) - press Retry"
   exit 1
 fi
 UP="$R/$TB"
 if ! git merge-base HEAD "$UP" >/dev/null 2>&1; then
   # shallow clone (bench get-app --depth 1): get enough history to find the common commit
-  git {git_auth(token)}fetch --deepen=500 "$R" "+refs/heads/$TB:refs/remotes/$R/$TB" >/dev/null 2>&1 || true
+  git_retry {git_auth(token)}fetch --deepen=500 "$R" "+refs/heads/$TB:refs/remotes/$R/$TB" >/dev/null 2>&1 || true
 fi
 BEHIND=$(git rev-list --count "HEAD..$UP" 2>/dev/null || echo 0)
 AHEAD=$(git rev-list --count "$UP..HEAD" 2>/dev/null || echo 0)
@@ -208,7 +221,7 @@ if [ -n "$STASHED" ]; then
 fi
 result $NAME updated "$OLD -> $NEW ($BEHIND new commit(s))$NOTE"
 """
-    return Step(name=f"Update {app}", kind="exec", user="frappe", optional=True,
+    return Step(name=f"Update {app}", kind="exec", user="frappe", optional=True, retry=True,
                 script="\n".join(["set -o pipefail", f"source {plans.ENV_FILE}", f"cd {BENCH_DIR}", body]))
 
 
@@ -289,7 +302,7 @@ R=$(remote_of)
 DEPTH=""; [ -f .git/shallow ] && DEPTH="--depth 1"
 git remote set-branches --add "$R" {b} 2>/dev/null || true
 echo "Fetching $R/{branch} ..."
-timeout 900 git {git_auth(token)}fetch $DEPTH "$R" "+refs/heads/{branch}:refs/remotes/$R/{branch}"
+GIT_TIMEOUT=900 git_retry {git_auth(token)}fetch $DEPTH "$R" "+refs/heads/{branch}:refs/remotes/$R/{branch}"
 if git show-ref --verify --quiet "refs/heads/{branch}"; then
   git checkout {b}
   git merge --ff-only "$R/{branch}" || echo "Your local commits on {branch} were kept (not updated from $R)"
