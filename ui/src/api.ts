@@ -124,6 +124,16 @@ export type AppStatus = {
   sites: string[];
 };
 
+/** What the bench's apps need from each other, read from their code (agent depscan.py). */
+export type AppDependencies = {
+  apps: string[];
+  order: string[];
+  broken: { app: string; needs: string; level: string; count: number }[];
+  missing: Record<string, string[]>;
+  report: string[];
+  needs: Record<string, Record<string, Record<string, number>>>;
+};
+
 export type AppSpec = { name: string; repo?: string; branch?: string; private?: boolean; requires?: string[] };
 
 export type Compat = { status: "ok" | "fail" | "unknown"; message: string };
@@ -239,6 +249,7 @@ export const api = {
   restoreBackup: (name: string, site: string, backup_id: string, with_files: boolean, opts: RestoreOptions) =>
     request<Job>("POST", `/api/benches/${name}/sites/${site}/restore`, { backup_id, with_files, ...opts }),
   appsStatus: (name: string) => request<{ apps: AppStatus[] }>("GET", `/api/benches/${name}/apps/status`),
+  appDependencies: (name: string) => request<AppDependencies>("GET", `/api/benches/${name}/apps/dependencies`),
   appBranches: (name: string, app: string, github_token?: string) =>
     request<{ branches: string[] }>("POST", `/api/benches/${name}/apps/${app}/branches`, { github_token }),
   updateApps: (name: string, apps: string[], local_changes: "skip" | "stash", github_token?: string) =>

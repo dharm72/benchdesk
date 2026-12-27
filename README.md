@@ -68,6 +68,10 @@ time (it downloads Python, Node and the apps); later benches reuse those downloa
 * **"Docker isn't reachable"** — start Docker Desktop and wait for *Engine running*.
 * **A step failed** — open the job log; the red box shows the real error line. Fix the cause
   (internet, memory, a wrong branch) and press **Retry**: it continues from that step.
+* **An app's install stops** (`Unknown column`, `DocType ... not found`, "Skipping fixture
+  syncing") — the job log starts with what the apps need from each other; *Apps → App
+  dependencies* shows it too. Usually an app needs another one that isn't on the bench, or two
+  apps need each other: give the notes to the app's developer.
 * **Low memory / slow** — stop benches you aren't using (**Stop all** on the dashboard), or raise
   Docker's memory. On Windows: `%UserProfile%\.wslconfig` → `[wsl2]` `memory=6GB`, then `wsl --shutdown`.
 * **Port 8800 is taken** — set `BENCHDESK_PORT=8900` before running the installer.
@@ -102,6 +106,13 @@ time (it downloads Python, Node and the apps); later benches reuse those downloa
   whether it is private, and which apps it needs. Pick a branch from the list and BenchDesk
   checks it fits the bench's Frappe version (from the app's `pyproject.toml`, else the branch
   name); a branch made for another version is refused before anything is downloaded.
+* **Install order from the code:** before installing, BenchDesk reads every app on the bench
+  (DocTypes, fixtures, custom fields, `hooks.py`, imports) to see which app needs which, even
+  when `required_apps` is missing. It installs the apps an app needs first, also when they
+  weren't ticked for the site. When apps need each other, it installs them anyway (the app
+  that stops is finished with `install-app --force`, then `migrate` imports skipped fixtures).
+  *Apps → App dependencies → Check* shows the order and, per app, what its developer should
+  fix: the `required_apps` line to add, cycles, DocTypes that no app on the bench has.
 * **New apps:** *Apps → Create a new app* runs `bench new-app` from a form (title, publisher,
   email, license, branch), installs it on the sites you pick and, with a connected GitHub
   account, creates the repository (private by default) and pushes the first commit.

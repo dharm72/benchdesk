@@ -842,6 +842,19 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
             a["sites"] = [s["name"] for s in sites if a["name"] == "frappe" or a["name"] in s["apps"]]
         return {"apps": apps}
 
+    @app.get("/api/benches/{name}/apps/dependencies")
+    def apps_dependencies(name: str):
+        """What the bench's apps need from each other (read from their code), the install
+        order, cycles, and what the developers should change (depscan.py)."""
+        bench = get_bench(name)
+        container = require_running(bench)
+        script = f"cd {plans.BENCH_DIR}\npython3 - <<'BENCHDESK_DEPSCAN'\n{plans.DEPSCAN_SRC}\nBENCHDESK_DEPSCAN\n"
+        code, out = backend.exec_output(container, script)
+        line = next((x for x in out.splitlines() if x.startswith("DEPSCAN_JSON ")), None)
+        if code != 0 or line is None:
+            raise HTTPException(500, "Could not read the apps' code: " + (out.strip()[-300:] or f"exit {code}"))
+        return json.loads(line[len("DEPSCAN_JSON "):])
+
     @app.post("/api/benches/{name}/apps/{app_name}/branches")
     def app_branches(name: str, app_name: str, req: TokenOnly):
         bench = get_bench(name)

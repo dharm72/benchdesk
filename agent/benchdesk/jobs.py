@@ -534,6 +534,31 @@ class JobRunner:
         self.store.update_bench(job["bench"], fn)
         log(f"{site} has: frappe{', ' + ', '.join(ordered) if ordered else ''}")
 
+    def _action_note_installed_apps(self, job, log, site):
+        """Installing an app also installs the bench apps it needs (depscan): record those too."""
+        import json as _json
+
+        script = (plans.DB_CLIENT_CONF + plans.SITE_STATE_FN
+                  + f"\ncd {plans.BENCH_DIR}\nsite_state {site}\n")
+        code, out = self.backend.exec_output(plans.bench_container(job["bench"]), script)
+        state = out.strip().splitlines()[-1] if out.strip() else ""
+        if code != 0 or not state.startswith("ok:"):
+            raise RuntimeError(f"Could not read the site's apps ({state or code})")
+        has = set(_json.loads(state[3:]))
+        bench_apps = [a["name"] for a in (self.store.get_bench(job["bench"]) or {}).get("apps", [])]
+        added: list[str] = []
+
+        def fn(b):
+            for s in b.get("sites", []):
+                if s["name"] == site:
+                    for a in bench_apps:
+                        if a in has and a not in s["apps"]:
+                            s["apps"].append(a)
+                            added.append(a)
+        self.store.update_bench(job["bench"], fn)
+        if added:
+            log(f"{site} also has: {', '.join(added)} (installed because other apps need them)")
+
     def _action_record_site_app(self, job, log, site, app):
         def fn(b):
             for s in b.get("sites", []):

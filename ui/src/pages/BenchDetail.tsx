@@ -8,6 +8,7 @@ import LogViewer from "../components/LogViewer";
 import AppsPanel from "../components/AppsPanel";
 import GitAppForm, { type GitAppDraft } from "../components/GitAppForm";
 import NewAppForm from "../components/NewAppForm";
+import DependenciesPanel from "../components/DependenciesPanel";
 import { MetricTiles, ProcessRail, downProcesses } from "../components/Metrics";
 import { useStats } from "../lib";
 
@@ -331,6 +332,7 @@ function AppsTab({ bench, catalog, act }: { bench: Bench; catalog: Catalog; act:
   return (
     <div className="stack">
       <AppsPanel bench={bench} act={act} />
+      <DependenciesPanel bench={bench} />
 
       <div className="row">
         <span className="small muted">Add an app:</span>

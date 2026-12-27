@@ -548,6 +548,10 @@ input, select { background: var(--glass-strong); border-color: var(--glass-line)
 .git-app > .field input { width: 100%; }
 .custom-app { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 14px; gap: 10px; }
 .custom-head { gap: 8px; }
+.deps .banner ul { margin: 6px 0 0; padding-left: 18px; }
+.deps-report { margin: 0; padding: 10px 12px; max-height: 360px; overflow: auto; background: var(--page); border: 1px solid var(--line); border-radius: var(--r-sm); font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.deps-report .err { color: var(--red); }
+.deps-report .fix { color: var(--accent); }
 .app.custom-added { cursor: default; justify-content: space-between; }
 .custom-added-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .custom-added-body .muted.small { overflow-wrap: anywhere; }

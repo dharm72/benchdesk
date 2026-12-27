@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import shlex
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 from . import catalog
 
@@ -301,9 +302,13 @@ FORCE=""
     return _exec(f"Create site {site}", body)
 
 
+DEPSCAN_SRC = (Path(__file__).with_name("depscan.py")).read_text(encoding="utf-8")
+
+
 def install_app_step(site: str, app: str, db_root_password: str | None = None,
                      admin_password: str = "admin") -> Step:
-    """Install an app; if the site turns out to be half-created, rebuild it first."""
+    """Install an app, and before it the bench apps it needs, in the order their code
+    calls for (depscan.py); if the site turns out to be half-created, rebuild it first."""
     if db_root_password:
         repair = ('  echo "Site {site} is incomplete; creating it again before installing {app}"\n'
                   .format(site=site, app=app)
@@ -320,7 +325,10 @@ if [ "$STATE" = missing ] || [ "$STATE" = broken ]; then
 case "$STATE" in
   *'"{app}"'*) echo "{app} already installed on {site}, skipping"; exit 0 ;;
 esac
-bench --site {shlex.quote(site)} install-app {app}
+export BENCHDESK_SITE_STATE="$STATE"
+python3 -u - {shlex.quote(site)} install-app {app} <<'BENCHDESK_DEPSCAN'
+{DEPSCAN_SRC}
+BENCHDESK_DEPSCAN
 """)
     return _exec(f"Install {app} on {site}", body)
 
@@ -393,7 +401,14 @@ def site_steps(site: dict, db_root_password: str) -> list[Step]:
               for app in site.get("apps", [])]
     steps.append(_action(f"Record site {site['name']}", "record_site", site=site["name"],
                          apps=site.get("apps", [])))
+    if site.get("apps"):
+        steps.append(note_installed_step(site["name"]))
     return steps
+
+
+def note_installed_step(site: str) -> Step:
+    return _action(f"Record apps installed on {site} as dependencies", "note_installed_apps",
+                   optional=True, site=site)
 
 
 def start_plan(bench: dict) -> list[Step]:
@@ -419,6 +434,7 @@ def add_app_plan(bench: dict, app: dict, install_on: list[str], token: str | Non
         steps.append(install_app_step(site, app["name"], db_root_password))
         steps.append(_action(f"Record {app['name']} on {site}", "record_site_app", site=site,
                              app=app["name"]))
+        steps.append(note_installed_step(site))
     return steps
 
 
@@ -439,6 +455,7 @@ def install_app_plan(bench: dict, site: str, app: str, db_root_password: str | N
         ensure_toolchain_step(version),
         install_app_step(site, app, db_root_password),
         _action(f"Record {app} on {site}", "record_site_app", site=site, app=app),
+        note_installed_step(site),
     ]
 
 

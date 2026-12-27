@@ -416,7 +416,7 @@ def test_install_step_repairs_half_created_site():
     assert "new-site a.localhost --force" in s
     assert s.index("site_state") < s.index("install-app erpnext")
     s = plans.install_app_step("a.localhost", "erpnext").script
-    assert "--force" not in s and "exit 1" in s
+    assert "new-site a.localhost --force" not in s and "exit 1" in s
 
 
 def test_retry_rebuilds_steps_for_first_version_create_job(env):
@@ -1249,6 +1249,105 @@ def test_app_operations_api_and_guards(env):
     rm = client.delete("/api/benches/ap/apps/erpnext").json()
     assert wait_job(client, rm["id"])["status"] == "done"
     assert store.get_bench("ap")["apps"] == []
+
+
+def _fake_bench(tmp_path, hooks: dict | None = None):
+    """apps/<app>/<app>/... with DocTypes and fixtures, like a real bench."""
+    import json as _j
+    bench = tmp_path / "bench"
+    (bench / "sites").mkdir(parents=True)
+
+    def doctype(app, name, fields=()):
+        folder = name.lower().replace(" ", "_").replace("-", "_")
+        p = bench / "apps" / app / app / "module" / "doctype" / folder
+        p.mkdir(parents=True, exist_ok=True)
+        (p / f"{folder}.json").write_text(_j.dumps({"doctype": "DocType", "name": name, "fields": [
+            {"fieldname": f[0], "fieldtype": f[1], "options": f[2]} for f in fields]}))
+
+    def fixture(app, fname, docs):
+        p = bench / "apps" / app / app / "fixtures"
+        p.mkdir(parents=True, exist_ok=True)
+        (p / fname).write_text(_j.dumps(docs))
+
+    for app in ("frappe", "base", "jewel", "gke", "lonely"):
+        (bench / "apps" / app / app).mkdir(parents=True, exist_ok=True)
+        (bench / "apps" / app / app / "hooks.py").write_text((hooks or {}).get(app, ""))
+    doctype("frappe", "User")
+    doctype("base", "Item", [("owner_user", "Link", "User")])
+    doctype("jewel", "Sketch Order", [("age_group", "Table MultiSelect", "Design Attribute"),
+                                      ("item", "Link", "Item"), ("loan", "Link", "Loan")])
+    doctype("jewel", "Sketch Row")
+    doctype("gke", "Design Attribute")
+    doctype("gke", "Order Form", [("rows", "Table", "Sketch Row")])
+    fixture("jewel", "custom_field.json", [{"doctype": "Custom Field", "dt": "Item", "fieldname": "x",
+                                             "fieldtype": "Data"}])
+    fixture("gke", "custom_field.json", [{"doctype": "Custom Field", "dt": "Sketch Order", "fieldname": "y",
+                                           "fieldtype": "Data"},
+                                          {"doctype": "Custom Field", "dt": "HD Ticket", "fieldname": "z",
+                                           "fieldtype": "Data"}])
+    (bench / "apps" / "gke" / "gke" / "api.py").write_text("from jewel.utils import thing\n")
+    (bench / "sites" / "apps.txt").write_text("frappe\njewel\ngke\nbase\nlonely\n")
+    return bench
+
+
+def test_depscan_finds_needs_and_orders_installs(tmp_path):
+    from benchdesk import depscan
+    bench = _fake_bench(tmp_path, {"lonely": 'required_apps = ["frappe/base"]\n'})
+    apps = depscan.bench_apps(str(bench))
+    scanned = depscan.scan(str(bench), apps)
+    needs = scanned["apps"]
+    assert needs["jewel"]["needs"]["gke"]["levels"] == {"table": 1}
+    assert needs["jewel"]["needs"]["base"]["levels"] == {"link": 1, "customizes": 1}
+    assert needs["gke"]["needs"]["jewel"]["levels"] == {"table": 1, "customizes": 1, "code": 1}
+    assert needs["lonely"]["needs"]["base"]["levels"] == {"declared": 1}
+    # a Link to a DocType no app has is an optional integration; a customization isn't
+    assert "Loan" not in needs["jewel"]["unknown"] and "HD Ticket" in needs["gke"]["unknown"]
+    plan = depscan.order(apps, scanned)
+    o = plan["order"]
+    assert o.index("base") < o.index("jewel") and o.index("base") < o.index("lonely")
+    # cycle: jewel needs gke's child table and gke needs jewel's; the cheaper break wins
+    assert len(plan["broken"]) == 1 and {plan["broken"][0]["app"], plan["broken"][0]["needs"]} == {"jewel", "gke"}
+    text = "\n".join(depscan.report(apps, scanned, plan))
+    assert 'required_apps = ["base", "gke"]' in text and "Cycle" in text and "HD Ticket" in text
+    assert "lonely" not in text  # declares what it needs: nothing to tell
+    assert depscan.closure(["jewel"], apps, scanned) == ["jewel", "gke", "base"]
+    assert depscan.closure(["lonely"], apps, scanned) == ["base", "lonely"]
+
+
+def test_depscan_install_runs_needed_apps_first_and_recovers_a_cycle(tmp_path):
+    from benchdesk import depscan
+    bench = _fake_bench(tmp_path)
+    ran: list[list[str]] = []
+    fail_once = {"first": None}
+
+    def run(cmd):
+        ran.append(cmd)
+        if cmd[3] == "install-app" and len(cmd) == 5 and cmd[4] in ("jewel", "gke") and fail_once["first"] is None:
+            fail_once["first"] = cmd[4]  # the first app of the cycle stops, as Frappe does
+            return 1
+        return 0
+
+    code = depscan.install("s.localhost", ["jewel"], 'ok:["frappe"]', str(bench), run)
+    assert code == 0
+    installs = [c[4] for c in ran if c[3] == "install-app"]
+    first = fail_once["first"]
+    assert installs[0] == "base" and first in ("jewel", "gke")
+    assert ["bench", "--site", "s.localhost", "install-app", first, "--force"] in ran
+    assert ran[-1] == ["bench", "--site", "s.localhost", "migrate"]
+    # already there: nothing runs
+    ran.clear()
+    assert depscan.install("s.localhost", ["jewel"], 'ok:["frappe","base","jewel","gke"]', str(bench), run) == 0
+    assert ran == []
+    # an app that fails for its own reasons stops the step
+    assert depscan.install("s.localhost", ["lonely"], 'ok:["frappe"]', str(bench),
+                           lambda cmd: 1 if cmd[-1] == "lonely" else 0) == 1
+
+
+def test_install_step_runs_depscan_and_is_valid_bash():
+    import subprocess
+    s = plans.install_app_step("a.localhost", "erpnext", "pw").script
+    assert "install-app erpnext <<'BENCHDESK_DEPSCAN'" in s and "def install(" in s
+    assert subprocess.run(["bash", "-n"], input=s, text=True).returncode == 0
 
 
 def test_retry_after_failed_fetch_runs_the_update_again(env):
