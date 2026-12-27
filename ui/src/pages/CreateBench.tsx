@@ -6,8 +6,8 @@ import GitAppForm, { type GitAppDraft } from "../components/GitAppForm";
 import { askNotificationPermission } from "../components/Toasts";
 
 type SiteDraft = { name: string; apps: string[]; error?: string | null };
-/** One "your own app" entry: `draft` is null until its link has been read. */
-type CustomApp = { id: number; draft: GitAppDraft | null };
+/** An app from GitHub that was read and added. `version` = the Frappe version it was checked for. */
+type CustomApp = { id: number; draft: GitAppDraft; version: string };
 
 const STEPS = ["Version", "Apps", "Sites", "Review"];
 let nextId = 1;
@@ -37,6 +37,8 @@ export default function CreateBench() {
   const [checks, setChecks] = useState<Check[] | null>(null);
   const [selected, setSelected] = useState<string[]>(["erpnext"]);
   const [custom, setCustom] = useState<CustomApp[]>([]);
+  const [draft, setDraft] = useState<GitAppDraft | null>(null);
+  const [formKey, setFormKey] = useState(0); // a new key empties the GitHub form after Add
   const [sites, setSites] = useState<SiteDraft[]>([]);
   const [error, setError] = useState("");
   const [canForce, setCanForce] = useState(false);
@@ -93,7 +95,7 @@ export default function CreateBench() {
     checkSites(sites);
   }, [siteKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const customNames = custom.map((c) => c.draft?.name).filter((n): n is string => !!n);
+  const customNames = custom.map((c) => c.draft.name);
   const allApps = useMemo(() => [...selected, ...customNames], [selected, customNames.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -118,22 +120,22 @@ export default function CreateBench() {
     }
   };
 
-  const setDraftAt = (id: number, draft: GitAppDraft | null) =>
-    setCustom((cur) => cur.map((x) => (x.id === id ? { ...x, draft } : x)));
-
-  /** App names another entry already uses, for entry `id`. */
-  const takenFor = (id: number): Record<string, string> => {
-    const out: Record<string, string> = { frappe: "frappe is always included." };
-    selected.forEach((n) => (out[n] = `${n} is already selected above.`));
-    custom.forEach((c) => {
-      if (c.id !== id && c.draft?.name) out[c.draft.name] = `${c.draft.name} is already added below.`;
-    });
-    return out;
-  };
+  /** App names already chosen, so the GitHub form can say so. */
+  const taken: Record<string, string> = { frappe: "frappe is always included." };
+  selected.forEach((n) => (taken[n] = `${n} is already selected above.`));
+  custom.forEach((c) => (taken[c.draft.name] = `${c.draft.name} is already in your custom apps.`));
   const missingFor = (d: GitAppDraft | null) => (d ? d.requires.filter((r) => !allApps.includes(r)) : []);
+  const draftMissing = missingFor(draft);
+
+  const addDraft = () => {
+    if (!draft?.ready || draftMissing.length) return;
+    setCustom([...custom, { id: nextId++, draft, version }]);
+    setDraft(null);
+    setFormKey(formKey + 1);
+  };
 
   const nameOk = !!name && !nameError && nameChecked === name;
-  const customOk = custom.every((c) => c.draft?.ready && missingFor(c.draft).length === 0);
+  const customOk = custom.every((c) => c.version === version && missingFor(c.draft).length === 0);
   const sitesOk = sites.every((s) => !localSiteProblem(s.name) && !s.error);
   const canNext = [nameOk && !!version && blocking.length === 0, customOk, sitesOk, true][step];
 
@@ -146,17 +148,15 @@ export default function CreateBench() {
     setCanForce(false);
     const apps: AppSpec[] = [
       ...selected.map((n) => ({ name: n })),
-      ...custom
-        .filter((c) => c.draft)
-        .map((c) => ({
-          name: c.draft!.name,
-          repo: c.draft!.repo,
-          branch: c.draft!.branch,
-          private: c.draft!.private,
-          requires: c.draft!.requires,
-        })),
+      ...custom.map((c) => ({
+        name: c.draft.name,
+        repo: c.draft.repo,
+        branch: c.draft.branch,
+        private: c.draft.private,
+        requires: c.draft.requires,
+      })),
     ];
-    const token = custom.map((c) => c.draft?.token).find(Boolean);
+    const token = custom.map((c) => c.draft.token).find(Boolean);
     try {
       const res = await api.createBench({
         name,
@@ -241,31 +241,57 @@ export default function CreateBench() {
             ))}
           </div>
 
-          <h4>Your own apps</h4>
-          <p className="muted small">Paste a GitHub link. The app name, branches and private or public are read from it.</p>
-          {custom.map((c) => {
-            const missing = missingFor(c.draft);
-            return (
-              <div key={c.id} className="custom-app">
-                <div className="row custom-head">
-                  <strong className="small">{c.draft?.title || c.draft?.name || "New app from GitHub"}</strong>
-                  <div className="spacer" />
-                  <button className="btn ghost small-btn" onClick={() => setCustom(custom.filter((x) => x.id !== c.id))}>
-                    Remove
-                  </button>
-                </div>
-                <GitAppForm frappeVersion={version} taken={takenFor(c.id)} onChange={(d) => setDraftAt(c.id, d)} autoFocus />
-                {missing.length > 0 && (
-                  <small className="err">
-                    {c.draft?.name} needs {missing.join(", ")}: tick it above.
-                  </small>
-                )}
+          <h4>Add an app from GitHub</h4>
+          <div className="custom-app">
+            <GitAppForm key={formKey} frappeVersion={version} taken={taken} onChange={setDraft} />
+            {draft && draftMissing.length > 0 && (
+              <small className="err">
+                {draft.name} needs {draftMissing.join(", ")}: tick it above first.
+              </small>
+            )}
+            {draft && (
+              <div>
+                <button className="btn primary" disabled={!draft.ready || draftMissing.length > 0} onClick={addDraft}>
+                  Add
+                </button>
               </div>
-            );
-          })}
-          <button className="btn ghost" onClick={() => setCustom([...custom, { id: nextId++, draft: null }])}>
-            + Add app from GitHub
-          </button>
+            )}
+          </div>
+
+          <h4>
+            Custom apps {custom.length > 0 && <span className="pill grey tiny">{custom.length}</span>}
+          </h4>
+          {custom.length === 0 ? (
+            <p className="muted small">None yet. Paste a GitHub link above and press Add.</p>
+          ) : (
+            <div className="applist">
+              {custom.map((c) => {
+                const missing = missingFor(c.draft);
+                return (
+                  <div key={c.id} className="app on custom-added">
+                    <div className="custom-added-body">
+                      <strong>{c.draft.title || c.draft.name}</strong> <code className="small">{c.draft.branch}</code>
+                      {c.draft.private && <span className="pill amber tiny">private</span>}
+                      <div className="muted small">
+                        <code>{c.draft.name}</code> · {c.draft.repo.replace(/^https:\/\/github\.com\//, "")}
+                      </div>
+                      {c.draft.requires.length > 0 && <div className="muted tiny">needs {c.draft.requires.join(", ")}</div>}
+                      {missing.length > 0 && <small className="err">Needs {missing.join(", ")}: tick it above.</small>}
+                      {c.version !== version && (
+                        <small className="err">Checked for another Frappe version: remove it and add it again.</small>
+                      )}
+                    </div>
+                    <button className="btn ghost small-btn" onClick={() => setCustom(custom.filter((x) => x.id !== c.id))}>
+                      Remove
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {draft?.ready && draftMissing.length === 0 && (
+            <small className="warn-text">{draft.title || draft.name} is not added yet: press Add, or it won't be on the bench.</small>
+          )}
         </div>
       )}
 
