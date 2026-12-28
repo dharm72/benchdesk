@@ -60,6 +60,37 @@ class Store:
         raw = self.setting("github_account")
         return json.loads(raw) if raw else None
 
+    # Custom apps the user saved once, offered on every new bench like the catalog's.
+    # {name, title, repo, private, requires, branches: {frappe_version: branch}}; no tokens
+    # (private ones use the connected GitHub account).
+    def custom_apps(self) -> list[dict]:
+        raw = self.setting("custom_apps")
+        return json.loads(raw) if raw else []
+
+    def save_custom_app(self, app: dict, frappe_version: str | None = None, branch: str | None = None) -> dict:
+        apps = self.custom_apps()
+        old = next((a for a in apps if a["name"] == app["name"]), None)
+        branches = dict((old or {}).get("branches", {}))
+        if frappe_version and branch:
+            branches[frappe_version] = branch
+        new = {**(old or {}), **app, "branches": branches}
+        new.setdefault("added", time.time())
+        apps = [a for a in apps if a["name"] != app["name"]] + [new]
+        self.set_setting("custom_apps", json.dumps(sorted(apps, key=lambda a: a["name"])))
+        return new
+
+    def remember_custom_branch(self, name: str, frappe_version: str, branch: str) -> None:
+        """A saved app used on a bench: remember the branch picked for that Frappe version."""
+        saved = next((a for a in self.custom_apps() if a["name"] == name), None)
+        if saved and branch and saved.get("branches", {}).get(frappe_version) != branch:
+            self.save_custom_app({"name": name}, frappe_version, branch)
+
+    def remove_custom_app(self, name: str) -> bool:
+        apps = self.custom_apps()
+        kept = [a for a in apps if a["name"] != name]
+        self.set_setting("custom_apps", json.dumps(kept))
+        return len(kept) != len(apps)
+
     def db_root_password(self) -> str:
         return self.setting("db_root_password", lambda: secrets.token_urlsafe(18))
 

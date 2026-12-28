@@ -1251,6 +1251,35 @@ def test_app_operations_api_and_guards(env):
     assert store.get_bench("ap")["apps"] == []
 
 
+def test_saved_custom_apps_are_kept_and_remember_branches(env):
+    client, store, backend = env
+    assert client.get("/api/custom-apps").json() == {"apps": []}
+    spec = {"name": "jewel", "title": "Jewel", "repo": "https://github.com/acme/jewel", "private": True,
+            "requires": ["erpnext"]}
+    r = client.post("/api/custom-apps", json={**spec, "frappe_version": "version-15", "branch": "v15"})
+    assert r.status_code == 200 and r.json()["branches"] == {"version-15": "v15"}
+    # refused: bad name, a standard app's name, not a link, bad branch
+    for bad in ({**spec, "name": "Bad Name"}, {**spec, "name": "erpnext"}, {**spec, "repo": "ftp://x"},
+                {**spec, "branch": "a..b", "frappe_version": "version-15"}):
+        assert client.post("/api/custom-apps", json=bad).status_code in (409, 422), bad
+    # saving again keeps the branches of other versions
+    client.post("/api/custom-apps", json={**spec, "title": "Jewel ERP", "frappe_version": "version-16", "branch": "develop"})
+    saved = client.get("/api/custom-apps").json()["apps"]
+    assert len(saved) == 1 and saved[0]["title"] == "Jewel ERP"
+    assert saved[0]["branches"] == {"version-15": "v15", "version-16": "develop"}
+    # a bench made with it on another branch: that branch is remembered for the version
+    store.set_setting("github_token", "ghp_x")
+    r = client.post("/api/benches", json={"name": "sv", "frappe_version": "version-15", "apps": [
+        {"name": "erpnext"}, {"name": "jewel", "repo": spec["repo"], "branch": "v15-hotfix", "private": True,
+                              "requires": ["erpnext"]}]})
+    assert r.status_code == 201, r.text[:300]
+    assert client.get("/api/custom-apps").json()["apps"][0]["branches"]["version-15"] == "v15-hotfix"
+    assert "ghp_x" not in str(store.custom_apps())  # tokens are never saved with the app
+    assert client.delete("/api/custom-apps/jewel").json() == {"ok": True}
+    assert client.get("/api/custom-apps").json()["apps"] == []
+    assert client.delete("/api/custom-apps/jewel").status_code == 404
+
+
 def _fake_bench(tmp_path, hooks: dict | None = None):
     """apps/<app>/<app>/... with DocTypes and fixtures, like a real bench."""
     import json as _j

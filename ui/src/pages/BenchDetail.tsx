@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, openSite, type Bench, type BenchStats, type Catalog, type Job, type SiteSettings } from "../api";
+import { api, openSite, type Bench, type BenchStats, type Catalog, type Job, type SavedApp, type SiteSettings } from "../api";
+import { BranchSelect, checkProblem, checkSaved, pendingCheck, repoShort, type SavedCheck } from "../components/SavedApps";
 import { navigate } from "../App";
 import { ago, BenchStatus, duration, JobStatus } from "../components/Status";
 import DeleteDialog from "../components/DeleteDialog";
@@ -303,7 +304,19 @@ function AppsTab({ bench, catalog, act }: { bench: Bench; catalog: Catalog; act:
   const [pick, setPick] = useState("");
   const [draft, setDraft] = useState<GitAppDraft | null>(null);
   const [installOn, setInstallOn] = useState<string[]>(bench.sites.map((s) => s.name));
+  const [saved, setSaved] = useState<SavedApp[]>([]);
+  const [savedCheck, setSavedCheck] = useState<SavedCheck | null>(null);
   const toggle = (m: AddMode) => setMode(mode === m ? "" : m);
+  useEffect(() => {
+    api.customApps().then((r) => setSaved(r.apps)).catch(() => setSaved([]));
+  }, [mode]);
+  const savedPick = pick.startsWith("saved:") ? saved.find((a) => a.name === pick.slice(6)) : undefined;
+  const checkPick = (app: SavedApp, branch?: string) => {
+    setSavedCheck(pendingCheck(bench.frappe_version, branch ?? ""));
+    checkSaved(app, bench.frappe_version, branch).then(setSavedCheck);
+  };
+  const savedProblem = savedPick ? checkProblem(savedCheck ?? undefined) : null;
+  const savedMissing = (savedPick?.requires ?? []).filter((r) => !present.includes(r));
 
   const taken: Record<string, string> = Object.fromEntries(
     ["frappe", ...present].map((n) => [n, `${n} is already on this bench.`]),
@@ -340,7 +353,7 @@ function AppsTab({ bench, catalog, act }: { bench: Bench; catalog: Catalog; act:
           From GitHub
         </button>
         <button className={`btn ${mode === "catalog" ? "on" : ""}`} onClick={() => toggle("catalog")} aria-expanded={mode === "catalog"}>
-          From the catalog
+          From the list
         </button>
         <button className={`btn ${mode === "new" ? "on" : ""}`} onClick={() => toggle("new")} aria-expanded={mode === "new"}>
           Create a new app
@@ -360,7 +373,15 @@ function AppsTab({ bench, catalog, act }: { bench: Bench; catalog: Catalog; act:
               <button
                 className="btn primary"
                 disabled={bench.busy || !draft.ready || missingDeps.length > 0}
-                onClick={() =>
+                onClick={() => {
+                  // also remember it, so it is offered on new benches (best effort)
+                  api
+                    .saveCustomApp(
+                      { name: draft.name, title: draft.title, repo: draft.repo, private: draft.private, requires: draft.requires },
+                      bench.frappe_version,
+                      draft.branch,
+                    )
+                    .catch(() => undefined);
                   act(() =>
                     api.addApp(
                       bench.name,
@@ -368,11 +389,12 @@ function AppsTab({ bench, catalog, act }: { bench: Bench; catalog: Catalog; act:
                       installOn,
                       draft.token,
                     ),
-                  )
-                }
+                  );
+                }}
               >
                 Add {draft.title || draft.name}
               </button>
+              <small className="muted"> It is also saved to your custom apps, for new benches.</small>
             </div>
           )}
         </div>
@@ -380,26 +402,79 @@ function AppsTab({ bench, catalog, act }: { bench: Bench; catalog: Catalog; act:
 
       {mode === "catalog" && (
         <div className="panel sunken">
-          <h3>Add an app from the catalog</h3>
+          <h3>Add a standard app or one of your custom apps</h3>
           <label className="field">
             <span>App</span>
-            <select value={pick} onChange={(e) => setPick(e.target.value)}>
+            <select
+              value={pick}
+              onChange={(e) => {
+                const v = e.target.value;
+                setPick(v);
+                setSavedCheck(null);
+                const app = v.startsWith("saved:") ? saved.find((a) => a.name === v.slice(6)) : undefined;
+                if (app) checkPick(app, app.branches[bench.frappe_version]);
+              }}
+            >
               <option value="">Choose an app…</option>
-              {available.map((a) => (
-                <option key={a.name} value={a.name}>
-                  {a.title} ({a.branches[bench.frappe_version]})
-                </option>
-              ))}
+              <optgroup label="Standard apps">
+                {available.map((a) => (
+                  <option key={a.name} value={a.name}>
+                    {a.title} ({a.branches[bench.frappe_version]})
+                  </option>
+                ))}
+              </optgroup>
+              {saved.some((a) => !present.includes(a.name)) && (
+                <optgroup label="Your custom apps">
+                  {saved
+                    .filter((a) => !present.includes(a.name))
+                    .map((a) => (
+                      <option key={a.name} value={`saved:${a.name}`}>
+                        {a.title || a.name} ({repoShort(a.repo)})
+                      </option>
+                    ))}
+                </optgroup>
+              )}
             </select>
             {pickMeta && <small className="muted">{pickMeta.description}</small>}
             {pickMissing.length > 0 && <small className="err">Add {pickMissing.join(", ")} first: {pickMeta?.title} needs it.</small>}
+            {savedPick && savedCheck && (
+              <div className="row small">
+                <span className="muted">Branch:</span>
+                {savedCheck.info?.branches.length ? (
+                  <BranchSelect check={savedCheck} onPick={(b) => checkPick(savedPick, b)} />
+                ) : (
+                  <code>{savedCheck.branch || "…"}</code>
+                )}
+                {savedPick.private && <span className="pill amber tiny">private</span>}
+              </div>
+            )}
+            {savedProblem && <small className={savedCheck?.loading ? "muted" : "err"}>{savedProblem}</small>}
+            {savedMissing.length > 0 && <small className="err">Add {savedMissing.join(", ")} first: {savedPick?.title || savedPick?.name} needs it.</small>}
           </label>
           {sitesPicker}
           <div>
             <button
               className="btn primary"
-              disabled={bench.busy || !pick || pickMissing.length > 0}
-              onClick={() => act(() => api.addApp(bench.name, { name: pick }, installOn))}
+              disabled={
+                bench.busy || !pick || pickMissing.length > 0 || (!!savedPick && (!!savedProblem || savedMissing.length > 0 || !savedCheck))
+              }
+              onClick={() =>
+                act(() =>
+                  savedPick && savedCheck
+                    ? api.addApp(
+                        bench.name,
+                        {
+                          name: savedPick.name,
+                          repo: savedPick.repo,
+                          branch: savedCheck.branch,
+                          private: savedPick.private,
+                          requires: savedPick.requires,
+                        },
+                        installOn,
+                      )
+                    : api.addApp(bench.name, { name: pick }, installOn),
+                )
+              }
             >
               Add app
             </button>

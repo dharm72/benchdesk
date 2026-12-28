@@ -1,16 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type AppSpec, type Catalog, type Check } from "../api";
+import { api, type AppSpec, type Catalog, type Check, type SavedApp } from "../api";
 import { navigate } from "../App";
 import Checks, { debounce } from "../components/Checks";
 import GitAppForm, { type GitAppDraft } from "../components/GitAppForm";
+import { BranchSelect, checkProblem, checkSaved, pendingCheck, repoShort, type SavedCheck } from "../components/SavedApps";
 import { askNotificationPermission } from "../components/Toasts";
 
 type SiteDraft = { name: string; apps: string[]; error?: string | null };
-/** An app from GitHub that was read and added. `version` = the Frappe version it was checked for. */
-type CustomApp = { id: number; draft: GitAppDraft; version: string };
 
 const STEPS = ["Version", "Apps", "Sites", "Review"];
-let nextId = 1;
 
 function siteFull(name: string) {
   const n = name.trim().toLowerCase().replace(/\.$/, "");
@@ -36,7 +34,13 @@ export default function CreateBench() {
   const [version, setVersion] = useState("");
   const [checks, setChecks] = useState<Check[] | null>(null);
   const [selected, setSelected] = useState<string[]>(["erpnext"]);
-  const [custom, setCustom] = useState<CustomApp[]>([]);
+  // Custom apps saved once (agent), offered like the standard ones; `picked` = ticked, checked
+  // against the chosen Frappe version. `tokens`: a one-off token typed for a private app.
+  const [saved, setSaved] = useState<SavedApp[]>([]);
+  const [picked, setPicked] = useState<Record<string, SavedCheck>>({});
+  const [tokens, setTokens] = useState<Record<string, string>>({});
+  const [showForm, setShowForm] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [draft, setDraft] = useState<GitAppDraft | null>(null);
   const [formKey, setFormKey] = useState(0); // a new key empties the GitHub form after Add
   const [sites, setSites] = useState<SiteDraft[]>([]);
@@ -50,7 +54,28 @@ export default function CreateBench() {
       const def = Object.entries(c.versions).find(([, v]) => v.default)?.[0] ?? Object.keys(c.versions)[0];
       setVersion(def);
     });
+    api
+      .customApps()
+      .then((r) => setSaved(r.apps))
+      .catch(() => setSaved([]));
   }, []);
+
+  /** Check a ticked saved app against `ver` (branch: the one asked for, else remembered/matching). */
+  const runCheck = (app: SavedApp, ver: string, branch?: string, token?: string) => {
+    setPicked((cur) => ({ ...cur, [app.name]: pendingCheck(ver, branch ?? cur[app.name]?.branch ?? "") }));
+    checkSaved(app, ver, branch, token ?? tokens[app.name]).then((res) =>
+      setPicked((cur) => (app.name in cur && cur[app.name].version === ver ? { ...cur, [app.name]: res } : cur)),
+    );
+  };
+
+  // Another Frappe version: check the ticked saved apps again (other branch, other fit).
+  useEffect(() => {
+    if (!version) return;
+    Object.keys(picked).forEach((n) => {
+      const app = saved.find((a) => a.name === n);
+      if (app && picked[n].version !== version) runCheck(app, version, app.branches[version]);
+    });
+  }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Pre-start checks for the chosen version
   useEffect(() => {
@@ -95,7 +120,7 @@ export default function CreateBench() {
     checkSites(sites);
   }, [siteKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const customNames = custom.map((c) => c.draft.name);
+  const customNames = saved.map((a) => a.name).filter((n) => n in picked);
   const allApps = useMemo(() => [...selected, ...customNames], [selected, customNames.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -120,22 +145,58 @@ export default function CreateBench() {
     }
   };
 
-  /** App names already chosen, so the GitHub form can say so. */
+  /** App names already used, so the GitHub form can say so. */
   const taken: Record<string, string> = { frappe: "frappe is always included." };
-  selected.forEach((n) => (taken[n] = `${n} is already selected above.`));
-  custom.forEach((c) => (taken[c.draft.name] = `${c.draft.name} is already in your custom apps.`));
-  const missingFor = (d: GitAppDraft | null) => (d ? d.requires.filter((r) => !allApps.includes(r)) : []);
-  const draftMissing = missingFor(draft);
+  catalog.apps.forEach((a) => (taken[a.name] = `${a.title} is a standard app: tick it above.`));
+  saved.forEach((a) => (taken[a.name] = `${a.title || a.name} is already in your custom apps: tick it there.`));
+  const missingFor = (requires: string[] | undefined) => (requires ?? []).filter((r) => !allApps.includes(r));
 
-  const addDraft = () => {
-    if (!draft?.ready || draftMissing.length) return;
-    setCustom([...custom, { id: nextId++, draft, version }]);
-    setDraft(null);
-    setFormKey(formKey + 1);
+  const toggleSaved = (app: SavedApp) => {
+    if (app.name in picked) {
+      const { [app.name]: _, ...rest } = picked; // eslint-disable-line @typescript-eslint/no-unused-vars
+      setPicked(rest);
+    } else {
+      runCheck(app, version, app.branches[version]);
+    }
+  };
+
+  const addDraft = async () => {
+    if (!draft?.ready) return;
+    setSaveError("");
+    try {
+      const app = await api.saveCustomApp(
+        { name: draft.name, title: draft.title, repo: draft.repo, private: draft.private, requires: draft.requires },
+        version,
+        draft.branch,
+      );
+      setSaved((cur) => [...cur.filter((a) => a.name !== app.name), app].sort((a, b) => a.name.localeCompare(b.name)));
+      if (draft.token) setTokens((t) => ({ ...t, [app.name]: draft.token! }));
+      runCheck(app, version, draft.branch, draft.token);
+      setDraft(null);
+      setFormKey(formKey + 1);
+      setShowForm(false);
+    } catch (e) {
+      setSaveError((e as Error).message);
+    }
+  };
+
+  const removeSaved = async (app: SavedApp) => {
+    if (!window.confirm(`Remove ${app.title || app.name} from your saved custom apps? (Benches that have it keep it.)`)) return;
+    try {
+      await api.removeCustomApp(app.name);
+      setSaved((cur) => cur.filter((a) => a.name !== app.name));
+      const { [app.name]: _, ...rest } = picked; // eslint-disable-line @typescript-eslint/no-unused-vars
+      setPicked(rest);
+    } catch (e) {
+      setSaveError((e as Error).message);
+    }
   };
 
   const nameOk = !!name && !nameError && nameChecked === name;
-  const customOk = custom.every((c) => c.version === version && missingFor(c.draft).length === 0);
+  const customOk = Object.entries(picked).every(([n, c]) => {
+    const app = saved.find((a) => a.name === n);
+    return !checkProblem(c) && missingFor(app?.requires).length === 0;
+  });
   const sitesOk = sites.every((s) => !localSiteProblem(s.name) && !s.error);
   const canNext = [nameOk && !!version && blocking.length === 0, customOk, sitesOk, true][step];
 
@@ -148,15 +209,17 @@ export default function CreateBench() {
     setCanForce(false);
     const apps: AppSpec[] = [
       ...selected.map((n) => ({ name: n })),
-      ...custom.map((c) => ({
-        name: c.draft.name,
-        repo: c.draft.repo,
-        branch: c.draft.branch,
-        private: c.draft.private,
-        requires: c.draft.requires,
-      })),
+      ...saved
+        .filter((a) => a.name in picked)
+        .map((a) => ({
+          name: a.name,
+          repo: a.repo,
+          branch: picked[a.name].branch,
+          private: a.private,
+          requires: a.requires,
+        })),
     ];
-    const token = custom.map((c) => c.draft.token).find(Boolean);
+    const token = customNames.map((n) => tokens[n]).find(Boolean);
     try {
       const res = await api.createBench({
         name,
@@ -241,55 +304,92 @@ export default function CreateBench() {
             ))}
           </div>
 
-          <h4>Add an app from GitHub</h4>
-          <div className="custom-app">
-            <GitAppForm key={formKey} frappeVersion={version} taken={taken} onChange={setDraft} />
-            {draft && draftMissing.length > 0 && (
-              <small className="err">
-                {draft.name} needs {draftMissing.join(", ")}: tick it above first.
-              </small>
-            )}
-            {draft && (
-              <div>
-                <button className="btn primary" disabled={!draft.ready || draftMissing.length > 0} onClick={addDraft}>
-                  Add
-                </button>
-              </div>
+          <div className="row custom-apps-head">
+            <h4>
+              Custom apps {saved.length > 0 && <span className="pill grey tiny">{saved.length}</span>}
+            </h4>
+            <div className="spacer" />
+            {!showForm && (
+              <button className="btn" onClick={() => setShowForm(true)}>
+                + Add custom app
+              </button>
             )}
           </div>
+          <p className="muted small">
+            Saved in BenchDesk once, then offered on every new bench. The branch you use for a Frappe version is remembered.
+          </p>
 
-          <h4>
-            Custom apps {custom.length > 0 && <span className="pill grey tiny">{custom.length}</span>}
-          </h4>
-          {custom.length === 0 ? (
-            <p className="muted small">None yet. Paste a GitHub link above and press Add.</p>
+          {showForm && (
+            <div className="custom-app">
+              <GitAppForm key={formKey} frappeVersion={version} taken={taken} onChange={setDraft} autoFocus />
+              {saveError && <small className="err">{saveError}</small>}
+              <div className="row">
+                {draft && (
+                  <button className="btn primary" disabled={!draft.ready} onClick={addDraft}>
+                    Add
+                  </button>
+                )}
+                <button
+                  className="btn ghost"
+                  onClick={() => {
+                    setShowForm(false);
+                    setDraft(null);
+                    setFormKey(formKey + 1);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {saved.length === 0 && !showForm ? (
+            <p className="muted small">No custom apps yet. Press “+ Add custom app” and paste a GitHub link.</p>
           ) : (
             <div className="applist">
-              {custom.map((c) => {
-                const missing = missingFor(c.draft);
+              {saved.map((a) => {
+                const on = a.name in picked;
+                const c = picked[a.name];
+                const problem = on ? checkProblem(c) : null;
+                const missing = on ? missingFor(a.requires) : [];
+                const branch = on ? c.branch : a.branches[version];
                 return (
-                  <div key={c.id} className="app on custom-added">
-                    <div className="custom-added-body">
-                      <strong>{c.draft.title || c.draft.name}</strong> <code className="small">{c.draft.branch}</code>
-                      {c.draft.private && <span className="pill amber tiny">private</span>}
-                      <div className="muted small">
-                        <code>{c.draft.name}</code> · {c.draft.repo.replace(/^https:\/\/github\.com\//, "")}
-                      </div>
-                      {c.draft.requires.length > 0 && <div className="muted tiny">needs {c.draft.requires.join(", ")}</div>}
-                      {missing.length > 0 && <small className="err">Needs {missing.join(", ")}: tick it above.</small>}
-                      {c.version !== version && (
-                        <small className="err">Checked for another Frappe version: remove it and add it again.</small>
+                  <label key={a.name} className={`app saved-app ${on ? "on" : ""}`}>
+                    <input type="checkbox" checked={on} onChange={() => toggleSaved(a)} />
+                    <div className="saved-body">
+                      <strong>{a.title || a.name}</strong>{" "}
+                      {on && c.info?.branches.length ? (
+                        <BranchSelect check={c} onPick={(b) => runCheck(a, version, b)} />
+                      ) : (
+                        <code className="small">{branch || "branch picked when ticked"}</code>
                       )}
+                      {a.private && <span className="pill amber tiny">private</span>}
+                      <div className="muted small">
+                        <code>{a.name}</code> · {repoShort(a.repo)}
+                      </div>
+                      {a.requires.length > 0 && <div className="muted tiny">needs {a.requires.join(", ")}</div>}
+                      {problem && <small className={c.loading ? "muted" : "err"}>{problem}</small>}
+                      {!problem && on && c.info?.compat?.status === "unknown" && (
+                        <small className="warn-text">{c.info.compat.message}</small>
+                      )}
+                      {missing.length > 0 && <small className="err">Needs {missing.join(", ")}: tick it too.</small>}
                     </div>
-                    <button className="btn ghost small-btn" onClick={() => setCustom(custom.filter((x) => x.id !== c.id))}>
-                      Remove
+                    <button
+                      className="btn ghost small-btn saved-remove"
+                      title="Remove from your saved custom apps"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        removeSaved(a);
+                      }}
+                    >
+                      ✕
                     </button>
-                  </div>
+                  </label>
                 );
               })}
             </div>
           )}
-          {draft?.ready && draftMissing.length === 0 && (
+          {showForm && draft?.ready && (
             <small className="warn-text">{draft.title || draft.name} is not added yet: press Add, or it won't be on the bench.</small>
           )}
         </div>
@@ -373,7 +473,7 @@ export default function CreateBench() {
           <p className="muted small">
             {readyMade
               ? `Starts from a ready-made bench (${readyMade.tag}): about 2–5 minutes, plus a one-time download of a few GB` +
-                (selected.length + custom.length > readyMade.apps.length ? " and the time to fetch the other apps" : "") +
+                (selected.length + customNames.length > readyMade.apps.length ? " and the time to fetch the other apps" : "") +
                 "."
               : "First bench takes 10–25 minutes."}{" "}
             You can close this page; the work keeps running, and you can Cancel or Retry any time.

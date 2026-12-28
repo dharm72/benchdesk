@@ -56,6 +56,16 @@ class AddApp(BaseModel):
     github_token: str | None = None
 
 
+class SavedApp(BaseModel):
+    name: str
+    repo: str
+    title: str | None = None
+    private: bool = False
+    requires: list[str] = Field(default_factory=list)
+    frappe_version: str | None = None  # remember `branch` for this version
+    branch: str | None = None
+
+
 class InstallApp(BaseModel):
     app: str
 
@@ -254,6 +264,14 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         private = {a["name"] for a in bench.get("apps", []) if a.get("private")}
         return store.github_token() if private & set(apps) else None
 
+    def remember_branches(apps: list[dict], frappe_version: str) -> None:
+        """Saved custom apps put on a bench: remember the branch used for this Frappe version."""
+        saved = {a["name"]: a for a in store.custom_apps()}
+        for a in apps:
+            s = saved.get(a["name"])
+            if s and a.get("repo") == s.get("repo") and a.get("branch"):
+                store.remember_custom_branch(a["name"], frappe_version, a["branch"])
+
     def check_custom_apps(apps: list[dict], token: str | None, frappe_version: str) -> None:
         seen = set()
         for a in apps:
@@ -366,6 +384,39 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         except (gitrepo.RepoError, catalog.CatalogError) as e:
             raise HTTPException(422, str(e)) from e
 
+    # ----------------------------------------------------------------- saved custom apps
+    @app.get("/api/custom-apps")
+    def list_custom_apps():
+        return {"apps": store.custom_apps()}
+
+    @app.post("/api/custom-apps")
+    def save_custom_app(req: SavedApp):
+        name = req.name.strip()
+        if not appops.APP_RE.match(name) or name == "frappe":
+            raise HTTPException(422, f"{name!r} is not a valid app name")
+        if catalog.catalog_app(name):
+            raise HTTPException(409, f"{name} is already in the standard apps")
+        repo = req.repo.strip()
+        if not re.match(r"^https://[^\s]+$", repo):
+            raise HTTPException(422, "Give the app's https:// git link")
+        branch = (req.branch or "").strip() or None
+        if branch and appops.branch_problem(branch):
+            raise HTTPException(422, appops.branch_problem(branch))
+        if req.frappe_version:
+            try:
+                catalog.version_info(req.frappe_version)
+            except catalog.CatalogError as e:
+                raise HTTPException(422, str(e)) from e
+        app_ = {"name": name, "title": (req.title or "").strip() or None, "repo": repo,
+                "private": req.private, "requires": [r for r in req.requires if r and r != name]}
+        return store.save_custom_app(app_, req.frappe_version, branch)
+
+    @app.delete("/api/custom-apps/{app_name}")
+    def remove_custom_app(app_name: str):
+        if not store.remove_custom_app(app_name):
+            raise HTTPException(404, f"{app_name} is not in your saved apps")
+        return {"ok": True}
+
     # ----------------------------------------------------------------- GitHub account
     def account_view() -> dict:
         acc = store.github_account()
@@ -461,6 +512,7 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
             "apps": [{k: a[k] for k in ("name", "repo", "branch", "private")} for a in apps],
             "sites": [],
         })
+        remember_branches(apps, req.frappe_version)
         args = {"bench": bench, "apps": apps, "sites": sites,
                 "db_root_password": store.db_root_password(), "token": token}
         job = submit_plan(req.name, f"Create bench {req.name}", "create_bench_plan", args,
@@ -511,6 +563,7 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         if app_["name"] in {a["name"] for a in bench.get("apps", [])}:
             raise HTTPException(409, f"{app_['name']} is already on this bench")
         check_custom_apps([app_], token, bench["frappe_version"])
+        remember_branches([app_], bench["frappe_version"])
         sites = {s["name"] for s in bench.get("sites", [])}
         bad = set(req.install_on) - sites
         if bad:

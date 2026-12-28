@@ -134,6 +134,16 @@ export type AppDependencies = {
   needs: Record<string, Record<string, Record<string, number>>>;
 };
 
+/** A custom app saved once and offered on every bench. `branches`: branch used per Frappe version. */
+export type SavedApp = {
+  name: string;
+  title: string | null;
+  repo: string;
+  private: boolean;
+  requires: string[];
+  branches: Record<string, string>;
+};
+
 export type AppSpec = { name: string; repo?: string; branch?: string; private?: boolean; requires?: string[] };
 
 export type Compat = { status: "ok" | "fail" | "unknown"; message: string };
@@ -202,6 +212,10 @@ export const api = {
     request<RepoCheck>("POST", "/api/validate/repo", { repo, branch, github_token }),
   inspectRepo: (repo: string, frappe_version: string, branch?: string, github_token?: string) =>
     request<RepoInfo>("POST", "/api/repo/inspect", { repo, frappe_version, branch, github_token }),
+  customApps: () => request<{ apps: SavedApp[] }>("GET", "/api/custom-apps"),
+  saveCustomApp: (app: Omit<SavedApp, "branches">, frappe_version?: string, branch?: string) =>
+    request<SavedApp>("POST", "/api/custom-apps", { ...app, frappe_version, branch }),
+  removeCustomApp: (name: string) => request<{ ok: boolean }>("DELETE", `/api/custom-apps/${name}`),
   github: () => request<GitHubAccount>("GET", "/api/github"),
   githubConnect: (token: string) => request<GitHubAccount>("POST", "/api/github", { token }),
   githubDisconnect: () => request<GitHubAccount>("DELETE", "/api/github"),
