@@ -56,6 +56,20 @@ class AddApp(BaseModel):
     github_token: str | None = None
 
 
+class UIFiles(StaticFiles):
+    """The UI. index.html must be checked on every load: without a Cache-Control header
+    browsers keep it for a while, and after an update they kept showing the old page (it
+    points at the old assets/index-<hash>.js). The hashed assets never change: cache them."""
+
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        if path.replace("\\", "/").startswith("assets/"):
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 class SavedApp(BaseModel):
     name: str
     repo: str
@@ -1043,7 +1057,7 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
     # ----------------------------------------------------------------- UI
     ui_dir = Path(os.environ.get("BENCHDESK_UI", Path(__file__).resolve().parents[2] / "ui" / "dist"))
     if ui_dir.is_dir():
-        app.mount("/", StaticFiles(directory=ui_dir, html=True), name="ui")
+        app.mount("/", UIFiles(directory=ui_dir, html=True), name="ui")
 
     return app
 

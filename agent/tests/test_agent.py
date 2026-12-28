@@ -1251,6 +1251,20 @@ def test_app_operations_api_and_guards(env):
     assert store.get_bench("ap")["apps"] == []
 
 
+def test_ui_page_is_never_stale_after_an_update(tmp_path, monkeypatch):
+    ui = tmp_path / "ui"
+    (ui / "assets").mkdir(parents=True)
+    (ui / "index.html").write_text('<script src="/assets/index-abc.js"></script>')
+    (ui / "assets" / "index-abc.js").write_text("console.log(1)")
+    monkeypatch.setenv("BENCHDESK_UI", str(ui))
+    app = create_app(store=Store(tmp_path / "data"), backend=FakeBackend())
+    with TestClient(app, base_url="http://localhost:8800") as client:
+        page = client.get("/")
+        assert page.status_code == 200 and page.headers["cache-control"] == "no-cache"
+        asset = client.get("/assets/index-abc.js")
+        assert asset.status_code == 200 and "immutable" in asset.headers["cache-control"]
+
+
 def test_saved_custom_apps_are_kept_and_remember_branches(env):
     client, store, backend = env
     assert client.get("/api/custom-apps").json() == {"apps": []}
