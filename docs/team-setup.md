@@ -23,6 +23,10 @@ this page is all it takes.
 >
 > To update later, run the same install command again. Your benches are kept.
 >
+> Already have a bench in WSL (Ubuntu)? The Windows installer finds it and offers to copy it
+> into BenchDesk, apps and site data included. Your WSL bench isn't changed. Push your app
+> changes to GitHub first: code that is only on your computer isn't copied.
+>
 > Guide and troubleshooting: <https://github.com/dharm72/benchdesk>
 
 ## Giving a developer a copy of a site

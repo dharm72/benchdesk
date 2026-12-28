@@ -15,11 +15,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import appops, __version__, backups, catalog, gitrepo, newapp, plans, security, site_settings, sqlcut, stats, validation
+from . import (appops, __version__, backups, catalog, gitrepo, newapp, plans, security, site_settings, sqlcut,
+               stats, validation, wsl)
 from .jobs import JobRunner, plan_function
 from .store import Store
 
@@ -78,6 +79,18 @@ class SavedApp(BaseModel):
     requires: list[str] = Field(default_factory=list)
     frappe_version: str | None = None  # remember `branch` for this version
     branch: str | None = None
+
+
+class WslFound(BaseModel):
+    distros: list[str] = Field(default_factory=list)
+    benches: list[dict] = Field(default_factory=list)
+
+
+class WslImport(BaseModel):
+    key: str
+    bench_name: str | None = None
+    allow_skipped: bool = False  # import even though some apps can't come along
+    force: bool = False          # create even when a pre-start check fails
 
 
 class InstallApp(BaseModel):
@@ -431,6 +444,88 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
             raise HTTPException(404, f"{app_name} is not in your saved apps")
         return {"ok": True}
 
+    # ----------------------------------------------------------------- import from WSL
+    # The Windows helper (wsl_import.ps1, served below) scans every WSL Linux with
+    # wsl_scan.py, posts the result to /api/wsl/found, imports with /api/wsl/import and
+    # then uploads each site's backup to /restore-upload. See wsl.py.
+    def wsl_imports() -> dict:
+        return json.loads(store.setting("wsl_imports") or "{}")
+
+    def wsl_view() -> dict:
+        found = json.loads(store.setting("wsl_found") or "null")
+        if not found:
+            return {"scanned_at": None, "distros": [], "benches": [], "helper": "/api/wsl/import.ps1"}
+        imports = wsl_imports()
+        names = [b["name"] for b in store.list_benches()]
+        used = used_sites()
+        has_token = bool(store.github_token())
+        out = []
+        for f in found.get("benches", []):
+            p = wsl.plan(f, names, used, imports.get(wsl.bench_key(f)), has_token)
+            if p["bench_name"] and not p["imported"]:
+                names.append(p["bench_name"])  # two benches found: two different names
+                used.update({s["to"]: p["bench_name"] for s in p["sites"]})
+            out.append(p)
+        return {"scanned_at": found.get("scanned_at"), "distros": found.get("distros", []),
+                "benches": out, "helper": "/api/wsl/import.ps1"}
+
+    @app.get("/api/wsl/scan.py")
+    def wsl_scan_script():
+        return PlainTextResponse(wsl.SCAN_SRC.read_text(encoding="utf-8"))
+
+    @app.get("/api/wsl/import.ps1")
+    def wsl_helper_script():
+        return PlainTextResponse(wsl.HELPER_SRC.read_text(encoding="utf-8"))
+
+    @app.get("/api/wsl")
+    def wsl_get():
+        return wsl_view()
+
+    @app.post("/api/wsl/found")
+    def wsl_found(req: WslFound):
+        benches = []
+        for b in req.benches[:50]:
+            if not isinstance(b, dict) or not isinstance(b.get("path"), str):
+                continue
+            b = {**b, "distro": str(b.get("distro") or "")[:100]}
+            b["apps"] = [a for a in (b.get("apps") or [])[:200] if isinstance(a, dict) and isinstance(a.get("name"), str)]
+            b["sites"] = [s for s in (b.get("sites") or [])[:200] if isinstance(s, dict) and isinstance(s.get("name"), str)]
+            benches.append(b)
+        wsl.probe_access(benches, store.github_token())
+        store.set_setting("wsl_found", json.dumps({"scanned_at": time.time(),
+                                                   "distros": [d[:100] for d in req.distros[:20]],
+                                                   "benches": benches}))
+        return wsl_view()
+
+    @app.delete("/api/wsl")
+    def wsl_hide():
+        store.set_setting("wsl_found", None)
+        return wsl_view()
+
+    @app.post("/api/wsl/import")
+    def wsl_import(req: WslImport):
+        p = next((b for b in wsl_view()["benches"] if b["key"] == req.key), None)
+        if p is None:
+            raise HTTPException(404, "That bench isn't in the last WSL scan; scan again")
+        if p["problem"]:
+            raise HTTPException(422, p["problem"])
+        if p["imported"]:
+            bench = get_bench(p["imported"]["bench"])
+            create = next((j for j in store.list_jobs(bench["name"], limit=50) if j.get("kind") == "create"), None)
+            return {"bench": with_live_state(bench), "job": public_job(create) if create else None,
+                    "sites": p["sites"], "resumed": True}
+        if p["skipped"] and not req.allow_skipped:
+            raise HTTPException(409, "These apps can't be imported: "
+                                + "; ".join(f"{s['app']} ({s['why']})" for s in p["skipped"]))
+        name = (req.bench_name or "").strip() or p["bench_name"]
+        create = CreateBench(name=name, frappe_version=p["frappe_version"], force=req.force,
+                             apps=[AppSpec(**a) for a in p["apps"]], sites=[])
+        res = start_create(create, {"imported_from": {"distro": p["distro"], "path": p["path"]}})
+        imports = wsl_imports()
+        imports[req.key] = {"bench": name, "sites": p["sites"], "at": time.time()}
+        store.set_setting("wsl_imports", json.dumps(imports))
+        return {**res, "sites": p["sites"], "resumed": False}
+
     # ----------------------------------------------------------------- GitHub account
     def account_view() -> dict:
         acc = store.github_account()
@@ -482,6 +577,10 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
 
     @app.post("/api/benches", status_code=201)
     def create_bench(req: CreateBench):
+        return start_create(req)
+
+    def start_create(req: CreateBench, extra: dict | None = None) -> dict:
+        """Check a new bench and submit its create job. `extra` is saved on the bench."""
         problem = validation.bench_name_problem(req.name, [b["name"] for b in store.list_benches()])
         if problem:
             raise HTTPException(409 if "already exists" in problem else 422, problem)
@@ -525,6 +624,7 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
             "image": catalog.prebuilt_image(req.frappe_version, apps),
             "apps": [{k: a[k] for k in ("name", "repo", "branch", "private")} for a in apps],
             "sites": [],
+            **(extra or {}),
         })
         remember_branches(apps, req.frappe_version)
         args = {"bench": bench, "apps": apps, "sites": sites,
@@ -741,6 +841,7 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
             "Content-Disposition": f'attachment; filename="{filename}"', "Content-Length": str(size)})
 
     TABLE_RE = re.compile(r"^[A-Za-z0-9_][\w .-]{0,62}$")
+    SITE_KEY_RE = re.compile(r"^[A-Za-z0-9_=-]{16,200}$")  # Fernet key: url-safe base64
 
     def restore_opts(admin_password, mute_emails, disable_scheduler, migrate, encryption_key, skip_tables=()):
         if admin_password is not None and admin_password != "":
@@ -794,6 +895,7 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         migrate: bool = Form(True),
         encryption_key: str = Form(""),
         skip_tables: str = Form(""),
+        site_encryption_key: str = Form(""),
     ):
         """Upload a backup (e.g. downloaded from Frappe Cloud) and restore it into a new
         or existing site of this bench."""
@@ -819,6 +921,10 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         except (ValueError, AssertionError) as e:
             raise HTTPException(422, "skip_tables must be a JSON list of table names") from e
         opts = restore_opts(admin_password, mute_emails, disable_scheduler, migrate, encryption_key, tables)
+        site_key = site_encryption_key.strip()
+        if site_key and not SITE_KEY_RE.match(site_key):
+            raise HTTPException(422, "site_encryption_key doesn't look like a Frappe encryption key")
+        opts.site_encryption_key = site_key or None
         require_running(bench)
 
         upload_id = _uuid.uuid4().hex[:12]
@@ -851,7 +957,8 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         title = f"Restore {'new site ' if new_site else ''}{target} from upload"
         return submit(name, title,
                       backups.restore_upload_plan(bench, target, new_site, upload_id, names, pw, opts),
-                      [pw, opts.encryption_key, opts.admin_password if opts.admin_password != "admin" else None])
+                      [pw, opts.encryption_key, opts.site_encryption_key,
+                       opts.admin_password if opts.admin_password != "admin" else None])
 
     @app.post("/api/benches/{name}/sites/{site}/admin-password")
     def admin_password(name: str, site: str, req: AdminPassword):

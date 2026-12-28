@@ -47,11 +47,46 @@ time (it downloads Python, Node and the apps); later benches reuse those downloa
 | **Switches** | Per site: developer mode, server scripts, scheduler, maintenance mode, mute emails, allow tests, admin password. |
 | **Backups** | Back up, download, restore — or upload a production backup into a new site; it's made safe for development (emails muted, scheduler off). |
 | **Logs** | Per process (web, worker, socketio, scheduler, watch), search, errors highlighted, download. |
+| **Import from WSL** | Already have benches you set up by hand in WSL (Ubuntu…)? The Windows installer finds them and offers to copy them in. See [below](#import-benches-from-wsl). |
 
 <p>
   <img src="docs/screenshots/new-bench.png" width="49%" alt="New bench wizard">
   <img src="docs/screenshots/bench.png" width="49%" alt="Bench overview">
 </p>
+
+## Import benches from WSL
+
+On Windows, many Frappe developers already have a bench they set up by hand in WSL
+(`~/frappe-bench` in Ubuntu). BenchDesk runs in Docker and can't use that bench directly, but
+it can **copy** it: the installer looks inside every WSL Linux and, if it finds benches, shows
+what each one will become and asks which to import. To do it later, run this in PowerShell (the
+dashboard shows it too, with a Copy button):
+
+```powershell
+irm http://localhost:8800/api/wsl/import.ps1 | iex
+```
+
+For each bench you pick, BenchDesk:
+
+1. **Sets up the same bench in Docker:** the same Frappe version (v15 or v16), the same apps on
+   the branches checked out in WSL, downloaded from each app's git remote (private ones through
+   your connected GitHub account).
+2. **Backs up every site inside WSL** (`bench backup --with-files`, started for you, MariaDB too
+   if it isn't running) into `%LOCALAPPDATA%\BenchDesk\wsl-import`.
+3. **Restores each backup into a new site** with a `.localhost` name (`site1.local` becomes
+   `site1.localhost`), made safe for development: emails muted, scheduler off, Administrator
+   password `admin`. The site keeps its encryption key, so saved passwords still work.
+
+**Your WSL bench isn't changed.** Keep using it or remove it yourself. What doesn't come along:
+
+* **Code that isn't pushed:** uncommitted files and commits that are only on your computer. The
+  import lists them first: commit and push, then import.
+* **Apps with no git remote** (made with `bench new-app` and never pushed): push them to GitHub
+  first. You can still import without them; their data stays in the site's database.
+* **Frappe v14 and older**, and **PostgreSQL** sites: BenchDesk sets up v15/v16 on MariaDB.
+
+If a step fails, fix it (or press **Retry** on the job page) and run the import again: it
+continues where it stopped and never creates the bench twice.
 
 ## Update, stop, uninstall
 

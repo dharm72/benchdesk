@@ -573,3 +573,9 @@ input, select { background: var(--glass-strong); border-color: var(--glass-line)
 .avatar { width: 20px; height: 20px; border-radius: 99px; }
 .avatar.big { width: 40px; height: 40px; }
 .steps-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+
+/* Import from WSL (dashboard card) */
+.wsl-import { margin-bottom: 24px; }
+.wsl-import h2 { margin: 0; }
+.wsl-list li { display: flex; flex-direction: column; gap: 4px; }
+.wsl-command { background: var(--mist); border-radius: var(--r-sm); padding: 8px 10px; user-select: all; word-break: break-all; }

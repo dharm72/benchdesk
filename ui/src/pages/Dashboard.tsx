@@ -3,6 +3,7 @@ import { api, openSite, type Bench, type Job } from "../api";
 import { navigate } from "../App";
 import { Meter, ProcessRail } from "../components/Metrics";
 import { ago, BenchStatus, duration, JobStatus } from "../components/Status";
+import WslImport from "../components/WslImport";
 import { bytes, useStats } from "../lib";
 
 export default function Dashboard() {
@@ -55,6 +56,7 @@ export default function Dashboard() {
   return (
     <>
       {error && <div className="banner error">{error}</div>}
+      <WslImport />
 
       {benches.length === 0 ? (
         <div className="empty">

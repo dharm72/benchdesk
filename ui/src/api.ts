@@ -168,6 +168,25 @@ export type RepoInfo = {
   message: string;
 };
 
+/** A bench found in WSL by the Windows helper, and what importing it will do (agent wsl.py). */
+export type WslPlan = {
+  key: string;
+  distro: string;
+  path: string;
+  display_path: string;
+  frappe: string | null;
+  frappe_version: string | null;
+  bench_name: string | null;
+  apps: { name: string; repo?: string; branch: string; private: boolean }[];
+  notes: string[];
+  skipped: { app: string; why: string }[];
+  sites: { from: string; to: string }[];
+  problem: string | null;
+  imported: { bench: string; at: number } | null;
+};
+
+export type WslFound = { scanned_at: number | null; distros: string[]; benches: WslPlan[]; helper: string };
+
 export type GitHubAccount =
   | { connected: false }
   | { connected: true; login: string; name: string; email: string | null; avatar_url: string | null; owners: string[]; scopes: string[] };
@@ -216,6 +235,8 @@ export const api = {
   saveCustomApp: (app: Omit<SavedApp, "branches">, frappe_version?: string, branch?: string) =>
     request<SavedApp>("POST", "/api/custom-apps", { ...app, frappe_version, branch }),
   removeCustomApp: (name: string) => request<{ ok: boolean }>("DELETE", `/api/custom-apps/${name}`),
+  wsl: () => request<WslFound>("GET", "/api/wsl"),
+  wslHide: () => request<WslFound>("DELETE", "/api/wsl"),
   github: () => request<GitHubAccount>("GET", "/api/github"),
   githubConnect: (token: string) => request<GitHubAccount>("POST", "/api/github", { token }),
   githubDisconnect: () => request<GitHubAccount>("DELETE", "/api/github"),

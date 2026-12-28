@@ -91,6 +91,9 @@ class RestoreOptions:
     migrate: bool = True
     encryption_key: str | None = None
     skip_tables: tuple = ()             # slim copy: leave these tables empty (sqlcut)
+    # The original site's encryption_key (site_config.json), so passwords saved in the
+    # database (email accounts, API secrets) can still be read in the copy.
+    site_encryption_key: str | None = None
 
 
 SQLCUT_PATH = f"{plans.TOOLS}/sqlcut.py"
@@ -174,7 +177,12 @@ done
 
 def after_restore_steps(site: str, opts: RestoreOptions) -> list[plans.Step]:
     q = shlex.quote(site)
-    steps = [drop_missing_apps_step(site)]
+    steps = []
+    if opts.site_encryption_key:
+        steps.append(plans._exec(f"Keep {site}'s encryption key",
+                                 f"bench --site {q} set-config encryption_key "
+                                 f"{shlex.quote(opts.site_encryption_key)}"))
+    steps.append(drop_missing_apps_step(site))
     if opts.migrate:
         steps.append(plans._exec(f"Migrate {site} to this bench's app versions",
                                  plans.DB_CLIENT_CONF + f"bench --site {q} migrate"))

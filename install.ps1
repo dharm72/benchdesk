@@ -7,6 +7,7 @@
 #
 # Needs Docker Desktop (WSL 2 backend). Everything else runs in containers.
 # Run it again any time to update BenchDesk; your benches and sites are kept.
+# Frappe benches already set up in WSL (Ubuntu...) are found and can be imported.
 param([switch]$Build)
 
 function Install-BenchDesk {
@@ -85,6 +86,24 @@ function Install-BenchDesk {
     if (-not $up) { Warn "BenchDesk is taking long to start. See 'docker logs $Name'." }
     Say "BenchDesk is running at $url"
     Start-Process $url
+
+    # ------------------------------------------------------------ benches already in WSL
+    # Someone who set Frappe up by hand in WSL (Ubuntu...) can bring those benches over.
+    # The helper only looks and asks; nothing in WSL is changed.
+    if ($up -and (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
+        $env:WSL_UTF8 = "1"
+        $linux = @(& wsl.exe -l -q 2>$null | ForEach-Object { ("$_" -replace '[\x00\uFEFF]', "").Trim() } |
+                   Where-Object { $_ -and $_ -notmatch '^docker-desktop' })
+        if ($linux.Count -gt 0) {
+            try {
+                $helper = Invoke-RestMethod "http://127.0.0.1:$Port/api/wsl/import.ps1" -UseBasicParsing
+                $ErrorActionPreference = "Continue"
+                Invoke-Expression $helper
+            } catch {
+                Warn "Couldn't look for benches in WSL: $($_.Exception.Message)"
+            }
+        }
+    }
 }
 
 try {

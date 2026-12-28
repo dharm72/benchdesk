@@ -283,6 +283,11 @@ class JobRunner:
     def _mask(self, job: dict, line: str) -> str:
         for s in job.get("secrets", []):
             line = line.replace(s, "******")
+            # A line cut short (a command echoed in 100 characters) can end in part of one.
+            for k in range(len(s) - 1, 7, -1):
+                if line.endswith(s[:k]):
+                    line = line[:-k] + "******"
+                    break
         return line
 
     def _append(self, job: dict, line: str) -> None:
