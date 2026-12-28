@@ -247,6 +247,20 @@ def missing_apps(apps: list[str], scanned: dict) -> dict[str, list[str]]:
     return out
 
 
+def missing_report(todo: list[str], apps: list[str], scanned: dict) -> dict:
+    """Per app about to be installed: the apps it needs that aren't on the bench, and the
+    DocTypes it needs (Table fields, customizations) that no app on the bench has.
+    {app: {"apps": [...], "doctypes": {doctype: level}}}; apps that lack nothing are left out."""
+    missing = missing_apps(apps, scanned)
+    out: dict[str, dict] = {}
+    for a in todo:
+        unknown = scanned["apps"].get(a, {}).get("unknown", {})
+        doctypes = {dt: u["level"] for dt, u in unknown.items() if LEVELS[u["level"]] >= ORDERING}
+        if missing.get(a) or doctypes:
+            out[a] = {"apps": sorted(missing.get(a, [])), "doctypes": doctypes}
+    return out
+
+
 def closure(targets: list[str], bench_apps: list[str], scanned: dict) -> list[str]:
     """`targets` plus the bench apps they need to install (recursively), in bench order."""
     out, todo = set(), list(targets)
@@ -370,6 +384,10 @@ def install(site: str, targets: list[str], state: str, bench_dir: str = BENCH, r
         if a in todo:
             _say(f"\n! {a} needs {', '.join(deps)}, which isn't on this bench. Add it to the bench, "
                  "or the install may stop.")
+    lacking = missing_report(todo, want, scanned)
+    if lacking:
+        # Read by the agent when the job fails, to offer "Add <app> and retry".
+        _say("DEPSCAN_MISSING " + json.dumps(lacking, sort_keys=True))
     _say()
 
     in_cycle = {b["app"] for b in broken}

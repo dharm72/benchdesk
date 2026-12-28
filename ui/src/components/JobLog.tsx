@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, jobSocket, type Job } from "../api";
+import MissingApps from "./MissingApps";
 import { duration, JobStatus } from "./Status";
 import { secs } from "../lib";
 
@@ -101,6 +102,7 @@ export default function JobLog({ jobId, onFinished }: { jobId: string; onFinishe
       )}
       {job.error && <div className={`banner ${job.status === "cancelled" ? "warn" : "error"} small`}>{job.error}</div>}
       {error && <div className="banner error small">{error}</div>}
+      <MissingApps job={job} />
       <div className="joblog-body">
         <ol className="steps">
           {job.steps.map((s, i) => (

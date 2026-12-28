@@ -107,6 +107,12 @@ continues where it stopped and never creates the bench twice.
   syncing") — the job log starts with what the apps need from each other; *Apps → App
   dependencies* shows it too. Usually an app needs another one that isn't on the bench, or two
   apps need each other: give the notes to the app's developer.
+* **"An app this needs isn't on the bench"** on a failed job — an app declares another in
+  `required_apps`, or uses its DocTypes (a Table field, Custom Fields) without declaring it.
+  Press **Add erpnext and retry** (or whichever app it names): BenchDesk downloads it to the
+  bench and continues the job from the failed step, installing it on the site first. It knows
+  the standard apps' DocTypes and your saved custom apps; for any other app it tells you to add
+  it on the Apps tab, then press Retry.
 * **Low memory / slow** — stop benches you aren't using (**Stop all** on the dashboard), or raise
   Docker's memory. On Windows: `%UserProfile%\.wslconfig` → `[wsl2]` `memory=6GB`, then `wsl --shutdown`.
 * **Port 8800 is taken** — set `BENCHDESK_PORT=8900` before running the installer.
@@ -320,6 +326,7 @@ Against real Docker, drop `BENCHDESK_DEMO=1` (the agent then needs access to the
 | `agent/benchdesk/jobs.py` | Runs steps, streams logs, masks secrets, Retry, port-clash handling |
 | `agent/benchdesk/docker_backend.py` | Everything that talks to Docker |
 | `agent/benchdesk/catalog.json` | Frappe versions, known apps and ready-made stacks |
+| `agent/benchdesk/doctype_index.json` | Which catalog app has which DocType ("Add erpnext and retry"); rebuild with `python scripts/doctype_index.py` after changing the catalog |
 | `agent/benchdesk/prebuild.py`, `docker/bench.Dockerfile` | Build a ready-made bench image from the same steps |
 | `ui/src` | React UI (dashboard, create wizard, bench page, job log) |
 | `install.sh`, `install.ps1` | One-command installers |

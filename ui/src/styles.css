@@ -579,3 +579,7 @@ input, select { background: var(--glass-strong); border-color: var(--glass-line)
 .wsl-import h2 { margin: 0; }
 .wsl-list li { display: flex; flex-direction: column; gap: 4px; }
 .wsl-command { background: var(--mist); border-radius: var(--r-sm); padding: 8px 10px; user-select: all; word-break: break-all; }
+
+/* Failed job: apps it lacked, with "Add ... and retry" */
+.missing-apps { display: flex; flex-direction: column; gap: 8px; }
+.missing-apps ul { margin: 0; padding-left: 18px; color: var(--text); }

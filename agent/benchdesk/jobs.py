@@ -93,10 +93,12 @@ class JobRunner:
                 self.store.update_bench(bench["name"], lambda b: b.update(status="stopped"))
 
     def submit(self, bench: str, title: str, steps: list[plans.Step], secrets: list[str] | None = None,
-               kind: str = "task", plan: dict | None = None) -> dict:
+               kind: str = "task", plan: dict | None = None, extra: dict | None = None) -> dict:
         """`plan` = {"fn": <plans function name>, "args": {...}} lets Retry rebuild the
-        steps with the latest code, so a fixed agent also fixes an old failed job."""
+        steps with the latest code, so a fixed agent also fixes an old failed job.
+        `extra` is saved on the job as is (e.g. {"retries": <job id>})."""
         job = {
+            **(extra or {}),
             "id": uuid.uuid4().hex[:12], "bench": bench, "title": title, "kind": kind, "plan": plan,
             "status": "queued", "created": time.time(), "started": None, "finished": None,
             "current": 0, "error": None, "secrets": [s for s in (secrets or []) if s],
@@ -491,6 +493,18 @@ class JobRunner:
             apps.append({k: app[k] for k in ("name", "repo", "branch", "private") if k in app})
             b["apps"] = apps
         self.store.update_bench(job["bench"], fn)
+
+    def _action_retry_job(self, job, log, job_id):
+        """Retry another (failed) job of this bench. It waits for this one to finish:
+        jobs of one bench take turns."""
+        other = self.store.get_job(job_id)
+        if other is None or other["bench"] != job["bench"]:
+            raise RuntimeError("The job to retry is gone")
+        if other["status"] not in ("failed", "cancelled"):
+            log(f"'{other['title']}' isn't waiting for a retry ({other['status']}); nothing to do")
+            return
+        self.retry(job_id)
+        log(f"Retrying '{other['title']}' from the step that failed (it starts when this job ends)")
 
     def _action_github_create_repo(self, job, log, owner, repo_name, private, description=""):
         """Uses the saved GitHub account, so the token is never stored in the job."""

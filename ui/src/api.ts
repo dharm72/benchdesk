@@ -20,6 +20,8 @@ export type Job = {
   current: number;
   error: string | null;
   steps: Step[];
+  /** "Add <app> and retry": the failed job this one retries when it is done. */
+  retries?: string;
 };
 
 export type Site = { name: string; apps: string[]; url: string };
@@ -168,6 +170,13 @@ export type RepoInfo = {
   message: string;
 };
 
+/** Apps a failed job lacked because another app needs them (agent fixes.py). `add` is set when
+ *  BenchDesk can add the app itself (a standard app or a saved custom app). */
+export type MissingApps = {
+  apps: { name: string; why: string[]; add: AppSpec | null; how: string | null }[];
+  doctypes: { doctype: string; why: string[] }[];
+};
+
 /** A bench found in WSL by the Windows helper, and what importing it will do (agent wsl.py). */
 export type WslPlan = {
   key: string;
@@ -299,6 +308,8 @@ export const api = {
   jobs: (bench?: string) => request<Job[]>("GET", `/api/jobs${bench ? `?bench=${bench}` : ""}`),
   job: (id: string) => request<Job>("GET", `/api/jobs/${id}`),
   retry: (id: string) => request<Job>("POST", `/api/jobs/${id}/retry`),
+  missingApps: (id: string) => request<MissingApps>("GET", `/api/jobs/${id}/missing-apps`),
+  addMissing: (id: string, apps: string[]) => request<Job>("POST", `/api/jobs/${id}/add-missing`, { apps }),
   cancel: (id: string) => request<Job>("POST", `/api/jobs/${id}/cancel`),
 };
 

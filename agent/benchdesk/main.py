@@ -19,8 +19,8 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import (appops, __version__, backups, catalog, gitrepo, newapp, plans, security, site_settings, sqlcut,
-               stats, validation, wsl)
+from . import (appops, __version__, backups, catalog, fixes, gitrepo, newapp, plans, security, site_settings,
+               sqlcut, stats, validation, wsl)
 from .jobs import JobRunner, plan_function
 from .store import Store
 
@@ -91,6 +91,11 @@ class WslImport(BaseModel):
     bench_name: str | None = None
     allow_skipped: bool = False  # import even though some apps can't come along
     force: bool = False          # create even when a pre-start check fails
+
+
+class AddMissing(BaseModel):
+    apps: list[str] = Field(default_factory=list)  # empty = every app BenchDesk can add
+    github_token: str | None = None
 
 
 class InstallApp(BaseModel):
@@ -318,9 +323,10 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
     def submit(bench: str, title: str, steps, secrets=None, kind="task") -> dict:
         return public_job(runner.submit(bench, title, steps, secrets, kind))
 
-    def submit_plan(bench: str, title: str, fn: str, args: dict, secrets=None, kind="task") -> dict:
+    def submit_plan(bench: str, title: str, fn: str, args: dict, secrets=None, kind="task", extra=None) -> dict:
         steps = plan_function(fn)(**args)
-        return public_job(runner.submit(bench, title, steps, secrets, kind, plan={"fn": fn, "args": args}))
+        return public_job(runner.submit(bench, title, steps, secrets, kind, plan={"fn": fn, "args": args},
+                                        extra=extra))
 
     # ----------------------------------------------------------------- meta
     @app.get("/api/health")
@@ -1123,6 +1129,65 @@ def create_app(store: Store | None = None, backend=None) -> FastAPI:
         if store.get_job(job_id) is None:
             raise HTTPException(404, "No such job")
         return {"lines": runner.read_log(job_id, tail=tail if tail and tail > 0 else None)}
+
+    def failed_job(job_id: str) -> dict:
+        job = store.get_job(job_id)
+        if job is None:
+            raise HTTPException(404, "No such job")
+        return job
+
+    def job_missing(job: dict) -> tuple[dict | None, dict]:
+        empty = {"apps": [], "doctypes": []}
+        bench = store.get_bench(job["bench"])
+        if bench is None or job["status"] not in ("failed", "cancelled"):
+            return bench, empty
+        return bench, fixes.missing_apps(runner.read_log(job["id"]), bench, store.custom_apps())
+
+    @app.get("/api/jobs/{job_id}/missing-apps")
+    def missing_apps(job_id: str):
+        """Apps a failed job lacked (an app needs them), and whether BenchDesk can add them."""
+        return job_missing(failed_job(job_id))[1]
+
+    @app.post("/api/jobs/{job_id}/add-missing")
+    def add_missing(job_id: str, req: AddMissing):
+        """Add the apps a failed job lacked to its bench, then retry the job."""
+        job = failed_job(job_id)
+        if job["status"] not in ("failed", "cancelled"):
+            raise HTTPException(409, "Only a failed job can be fixed and retried")
+        bench, found = job_missing(job)
+        if bench is None:
+            raise HTTPException(404, f"The bench {job['bench']} is gone")
+        guarded(bench["name"])
+        offer = {o["name"]: o for o in found["apps"] if o["add"]}
+        names = req.apps or list(offer)
+        unknown = [n for n in names if n not in offer]
+        if not names or unknown:
+            raise HTTPException(422, f"Can't add {', '.join(unknown)} from here: add it on the Apps tab"
+                                if unknown else "Nothing to add: this job didn't stop for a missing app")
+        try:
+            resolved = [catalog.resolve_app(offer[n]["add"], bench["frappe_version"]) for n in names]
+        except catalog.CatalogError as e:
+            raise HTTPException(422, str(e)) from e
+        present = set(bench_app_names(bench))
+        chosen = {a["name"] for a in resolved}
+        for a in resolved:
+            lacking = [d for d in a["requires"] if d not in present and d not in chosen]
+            if lacking:
+                raise HTTPException(422, f"{a['name']} needs {', '.join(lacking)} too; add it as well")
+        try:
+            resolved = catalog.order_apps([{**a, "requires": [d for d in a["requires"] if d in chosen]}
+                                           for a in resolved])
+        except catalog.CatalogError as e:
+            raise HTTPException(422, str(e)) from e
+        token = given_or_saved(req.github_token) if any(a["private"] for a in resolved) else None
+        if any(a["private"] for a in resolved) and not token:
+            raise HTTPException(422, "Private apps need a GitHub token: connect your GitHub account")
+        check_custom_apps(resolved, token, bench["frappe_version"])
+        remember_branches(resolved, bench["frappe_version"])
+        title = f"Add {', '.join(a['name'] for a in resolved)} and retry"
+        return submit_plan(bench["name"], title, "add_apps_then_retry_plan",
+                           {"bench": bench, "apps": resolved, "job_id": job_id, "token": token},
+                           appops.token_secrets(token), extra={"retries": job_id})
 
     @app.post("/api/jobs/{job_id}/retry")
     def retry(job_id: str):

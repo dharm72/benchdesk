@@ -438,6 +438,18 @@ def add_app_plan(bench: dict, app: dict, install_on: list[str], token: str | Non
     return steps
 
 
+def add_apps_then_retry_plan(bench: dict, apps: list[dict], job_id: str, token: str | None = None) -> list[Step]:
+    """A job stopped because apps were missing: fetch them onto the bench, then retry it.
+    The retried install reads the apps again and installs the new ones on the site first."""
+    version = catalog.version_info(bench["frappe_version"])
+    steps = infra_steps(bench, version) + [ensure_toolchain_step(version)]
+    for app in apps:
+        steps.append(get_app_step(app, token))
+        steps.append(_action(f"Record app {app['name']}", "record_app", app=app))
+    steps.append(_action("Retry the job that failed", "retry_job", job_id=job_id))
+    return steps
+
+
 def new_app_plan(**kwargs) -> list[Step]:
     """bench new-app (+ GitHub repository); lives in newapp.py, named here so Retry finds it."""
     from .newapp import new_app_plan as plan
