@@ -308,42 +308,12 @@ export default function CreateBench() {
             <h4>
               Custom apps {saved.length > 0 && <span className="pill grey tiny">{saved.length}</span>}
             </h4>
-            <div className="spacer" />
-            {!showForm && (
-              <button className="btn" onClick={() => setShowForm(true)}>
-                + Add custom app
-              </button>
-            )}
           </div>
           <p className="muted small">
             Saved in BenchDesk once, then offered on every new bench. The branch you use for a Frappe version is remembered.
           </p>
 
-          {showForm && (
-            <div className="custom-app">
-              <GitAppForm key={formKey} frappeVersion={version} taken={taken} onChange={setDraft} autoFocus />
-              {saveError && <small className="err">{saveError}</small>}
-              <div className="row">
-                {draft && (
-                  <button className="btn primary" disabled={!draft.ready} onClick={addDraft}>
-                    Add
-                  </button>
-                )}
-                <button
-                  className="btn ghost"
-                  onClick={() => {
-                    setShowForm(false);
-                    setDraft(null);
-                    setFormKey(formKey + 1);
-                  }}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
-
-          {saved.length === 0 && !showForm ? (
+          {saved.length === 0 ? (
             <p className="muted small">No custom apps yet. Press “+ Add custom app” and paste a GitHub link.</p>
           ) : (
             <div className="applist">
@@ -387,6 +357,39 @@ export default function CreateBench() {
                   </label>
                 );
               })}
+            </div>
+          )}
+
+          {showForm ? (
+            <>
+              <h4>Add an app from GitHub</h4>
+              <div className="custom-app">
+                <GitAppForm key={formKey} frappeVersion={version} taken={taken} onChange={setDraft} autoFocus />
+                {saveError && <small className="err">{saveError}</small>}
+                <div className="row">
+                  {draft && (
+                    <button className="btn primary" disabled={!draft.ready} onClick={addDraft}>
+                      Add
+                    </button>
+                  )}
+                  <button
+                    className="btn ghost"
+                    onClick={() => {
+                      setShowForm(false);
+                      setDraft(null);
+                      setFormKey(formKey + 1);
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div>
+              <button className="btn" onClick={() => setShowForm(true)}>
+                + Add custom app
+              </button>
             </div>
           )}
           {showForm && draft?.ready && (
